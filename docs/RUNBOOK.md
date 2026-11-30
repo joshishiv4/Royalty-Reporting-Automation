@@ -250,10 +250,10 @@ WellnessLiving posts to the URL it holds, the student portal's root. The portal'
 checks the signature and writes one log line. **Nothing is written to the database and
 nothing is sent** — stage 1 only learns what the webhook carries.
 
-| Variable                | Where                       | Kind          | Owner / source                                                                                        |
-| ----------------------- | --------------------------- | ------------- | ----------------------------------------------------------------------------------------------------- |
-| `WL_WEBHOOK_KEY`        | **this** Vercel project     | credential    | **WellnessLiving's** `webhook_key`, issued with the V2 subscription. Not ours to generate. Unset = 401 |
-| `WL_WEBHOOK_RELAY_URL`  | the **portal's** Vercel project | configuration | `https://<this Vercel app>/api/wellnessliving-webhook`. Unset = the portal answers WL 503            |
+| Variable               | Where                           | Kind          | Owner / source                                                                                         |
+| ---------------------- | ------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------ |
+| `WL_WEBHOOK_KEY`       | **this** Vercel project         | credential    | **WellnessLiving's** `webhook_key`, issued with the V2 subscription. Not ours to generate. Unset = 401 |
+| `WL_WEBHOOK_RELAY_URL` | the **portal's** Vercel project | configuration | `https://<this Vercel app>/api/wellnessliving-webhook`. Unset = the portal answers WL 503              |
 
 **Setting the key:** Vercel → this project → Settings → Environment Variables → add
 `WL_WEBHOOK_KEY` for Production, pasting the key with **no trailing space or newline**
@@ -269,18 +269,26 @@ so fixing a refusal recovers the deliveries it refused.
 
 **A refused delivery** (401) writes a `wl_webhook_rejected` warning. Read it like this:
 
-| Field | Meaning |
-| --- | --- |
-| `reason: "no-key"` | `WL_WEBHOOK_KEY` is not set on this deployment. Set it and redeploy. |
-| `reason: "no-signature"` | No `X-Signature-256` header. Not from WL (check `userAgentIsWl`), or the relay dropped it. |
-| `reason: "mismatch"`, every `wouldMatch` false | The key is wrong (or not WL). Check the value on Vercel; ask WL to confirm it. |
-| `wouldMatch.v1WithoutMetaData` / `v1WithoutMetaDataPhp` true | The subscription signs as **V1**. Ask WL to switch it to V2, or change the check. |
-| `wouldMatch.hexDigest` true | WL sends hex, not base64. Change the check. |
-| `wouldMatch.keyBase64Decoded` / `keyHexDecoded` true | The key must be decoded before use. Change the check. |
-| `wouldMatch.trimmedBody` true | Something between WL and here added whitespace to the body. Look at the relay. |
+| Field                                                        | Meaning                                                                                    |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| `reason: "no-key"`                                           | `WL_WEBHOOK_KEY` is not set on this deployment. Set it and redeploy.                       |
+| `reason: "no-signature"`                                     | No `X-Signature-256` header. Not from WL (check `userAgentIsWl`), or the relay dropped it. |
+| `reason: "mismatch"`, every `wouldMatch` false               | The key is wrong (or not WL). Check the value on Vercel; ask WL to confirm it.             |
+| `wouldMatch.v1WithoutMetaData` / `v1WithoutMetaDataPhp` true | The subscription signs as **V1**. Ask WL to switch it to V2, or change the check.          |
+| `wouldMatch.hexDigest` true                                  | WL sends hex, not base64. Change the check.                                                |
+| `wouldMatch.keyBase64Decoded` / `keyHexDecoded` true         | The key must be decoded before use. Change the check.                                      |
+| `wouldMatch.trimmedBody` true                                | Something between WL and here added whitespace to the body. Look at the relay.             |
+
+| `signature.length: 88`, `signature.decoded.isHexText: true` | WL base64-encodes the HMAC's hex **text** (measured 30 Nov 2026, see WL-API-NOTES). The check accepts this; if it is still refused, the key is wrong. |
+| `signature.length: 88`, `isHexText: false` | WL uses HMAC-SHA512, also accepted; if still refused, the key is wrong. |
 
 Nothing in the line is the key or a signature: only booleans, lengths and the header's
 character class (`signature.shape`). The route still answers 401 in every case above.
+
+**An accepted delivery's `scheme`** says how WL signed it: `sha256/whole` is the guide's
+scheme; `sha256-hex-text/…` and `sha512/…` are the 88-character alternatives, over the
+`whole` body or the V1 body (`without-meta`, `without-meta-php`). WL's guide disagrees
+with what WL sends, so this field is the record of truth; narrow the check to it.
 
 ## 2. Where they live
 

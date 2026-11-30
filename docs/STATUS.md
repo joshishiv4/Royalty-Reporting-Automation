@@ -1001,8 +1001,14 @@ retries, and the route logged nothing for a refusal. Follow-up (this entry's sec
 change): refusals now log `wl_webhook_rejected` with a diagnosis — which likely
 alternative signing scheme (V1, PHP-encoded V1, hex, decoded key, trimmed body) would
 have matched, as booleans. 11 more mutations each turned the suite red; 1,114 tests.
-**Still open:** the next refused delivery's `wouldMatch` decides whether the key or the
-scheme is wrong.
+**Answered 30 Nov, 18:39–18:43 IST:** nine real WL retries, every `wouldMatch` false,
+and an **88-character** signature where WL's guide makes 44. WL signs differently from
+its own guide (base64 of the hex text of an HMAC-SHA256, or HMAC-SHA512; WL-API-NOTES has
+the reasoning). Third change: `wlSignatureScheme` accepts those candidates, over the whole
+and the V1 bodies, all still HMACs under our key, and `wl_webhook_received` logs which one
+matched; a refusal now also logs what the header decodes to. 8 more mutations caught.
+**Still open:** deploy it, see the first accepted real delivery, record its `scheme` and
+narrow the check to it. Stage 2 not started.
 
 New Vercel route `api/wellnessliving-webhook.ts` and `src/http/wl-webhook.ts`. WL posts to
 the student portal's root (the URL it holds, unchanged); the portal's `proxy.ts` relays the

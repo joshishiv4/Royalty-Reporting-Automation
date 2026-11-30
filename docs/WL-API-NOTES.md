@@ -13,10 +13,10 @@ find and none of them are written down anywhere else.
 
 Two different hosts. This trips people up.
 
-| | Host | Used for |
-|---|---|---|
+|                | Host           | Used for             |
+| -------------- | -------------- | -------------------- |
 | `WL_AUTH_HOST` | `access.api.…` | `/oauth2/token` only |
-| `WL_API_HOST` | `api.…` | every data endpoint |
+| `WL_API_HOST`  | `api.…`        | every data endpoint  |
 
 `client_credentials`, form-encoded. Tokens last an hour; the client refreshes at 55
 minutes. No `id_region` or `k_business` on the token call — business scoping is
@@ -30,8 +30,9 @@ errors:
 ```json
 {
   "status": "id-empty",
-  "a_error": [{ "sid": "id-empty", "s_message": "No ID is specified.",
-                "s_field": "k_purchase_item" }]
+  "a_error": [
+    { "sid": "id-empty", "s_message": "No ID is specified.", "s_field": "k_purchase_item" }
+  ]
 }
 ```
 
@@ -71,15 +72,15 @@ The object key is the record key. Iterate with `Object.values()`; `.length` is
 
 ### `k_log` — WL's trace id — is mostly absent
 
-| Endpoint | `k_log` |
-|---|---|
-| `/v1/business` | absent |
-| `/v1/location/list` | absent |
-| `/v1/staff/list` | absent |
-| `/v1/user` | absent |
-| `/v1/profile/purchase/list` | absent |
-| `/v1/lead/info` | **present** — `"[31.77ldu]"` |
-| a real error envelope | `"0"` — a placeholder |
+| Endpoint                    | `k_log`                      |
+| --------------------------- | ---------------------------- |
+| `/v1/business`              | absent                       |
+| `/v1/location/list`         | absent                       |
+| `/v1/staff/list`            | absent                       |
+| `/v1/user`                  | absent                       |
+| `/v1/profile/purchase/list` | absent                       |
+| `/v1/lead/info`             | **present** — `"[31.77ldu]"` |
+| a real error envelope       | `"0"` — a placeholder        |
 
 WL's own Postman collection documents it on four endpoints with values like
 `"[42.wiyy6]"`, so it is not switched off account-wide; it is per endpoint.
@@ -102,38 +103,38 @@ removed. The backoff and requeue machinery remains for when WL does push back.
 
 ### Working endpoints
 
-| Data | Endpoint | Required params |
-|---|---|---|
-| Business | `/v1/business` | — |
-| Locations | `/v1/location/list` | — |
-| Staff | `/v1/staff/list` | — |
-| Client detail | `/v1/user` | `uid` |
-| Client search | `/v1/login/search/staff-app/list` | `text_search` |
-| Client types | `/v1/login/type` | — |
-| Purchases | `/v1/profile/purchase/list` | `uid` |
-| **Money** | `/v1/purchase/receipt` | `uid`, `k_purchase` |
-| Class definitions | `/v1/classes/list` | `k_location` |
-| **Session + who taught** | `/v1/schedule/class/view` | `k_class_period`, `dt_date` |
-| Client visits | `/v1/schedule/page/list` | `uid` |
-| Calendar days | `/v1/schedule/class/list` | `k_location`, `dt_date` |
-| Promotions | `/v1/classes/promotion` | `k_location` |
-| Shop categories | `/v1/shop/category` | — |
-| Service catalogue | `/v1/appointment/book/service/list` | `k_location` |
-| Service categories | `/v1/appointment/book/service/category` | `k_location` |
-| Lead form definition | `/v1/lead/info` | — |
+| Data                     | Endpoint                                | Required params             |
+| ------------------------ | --------------------------------------- | --------------------------- |
+| Business                 | `/v1/business`                          | —                           |
+| Locations                | `/v1/location/list`                     | —                           |
+| Staff                    | `/v1/staff/list`                        | —                           |
+| Client detail            | `/v1/user`                              | `uid`                       |
+| Client search            | `/v1/login/search/staff-app/list`       | `text_search`               |
+| Client types             | `/v1/login/type`                        | —                           |
+| Purchases                | `/v1/profile/purchase/list`             | `uid`                       |
+| **Money**                | `/v1/purchase/receipt`                  | `uid`, `k_purchase`         |
+| Class definitions        | `/v1/classes/list`                      | `k_location`                |
+| **Session + who taught** | `/v1/schedule/class/view`               | `k_class_period`, `dt_date` |
+| Client visits            | `/v1/schedule/page/list`                | `uid`                       |
+| Calendar days            | `/v1/schedule/class/list`               | `k_location`, `dt_date`     |
+| Promotions               | `/v1/classes/promotion`                 | `k_location`                |
+| Shop categories          | `/v1/shop/category`                     | —                           |
+| Service catalogue        | `/v1/appointment/book/service/list`     | `k_location`                |
+| Service categories       | `/v1/appointment/book/service/category` | `k_location`                |
+| Lead form definition     | `/v1/lead/info`                         | —                           |
 
 All GET unless noted. `id_region` and `k_business` are added by the client.
 
 ### Endpoints that do not work
 
-| Endpoint | Result | Meaning |
-|---|---|---|
-| `/v1/collector/debt/list` | `subscription-access` | not on this plan |
-| `/v1/collector/debt/transaction` | `subscription-access` | not on this plan |
-| `/v1/login/attendance/list` with an appointment key sent as `k_class_period` | `id-nx` | **Our bug, not a limit.** Send it as `k_appointment` and it works — see §"Attendance is NOT class-only" |
-| `/v1/report/query` | `method-nx` on GET | POST only — it works, and three reports are read through it (689, 739, 799) |
-| `/v1/report/data` | `report-nx` | needs a report sid |
-| `POST` on most read endpoints | `method-nx` | GET only |
+| Endpoint                                                                     | Result                | Meaning                                                                                                 |
+| ---------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------- |
+| `/v1/collector/debt/list`                                                    | `subscription-access` | not on this plan                                                                                        |
+| `/v1/collector/debt/transaction`                                             | `subscription-access` | not on this plan                                                                                        |
+| `/v1/login/attendance/list` with an appointment key sent as `k_class_period` | `id-nx`               | **Our bug, not a limit.** Send it as `k_appointment` and it works — see §"Attendance is NOT class-only" |
+| `/v1/report/query`                                                           | `method-nx` on GET    | POST only — it works, and three reports are read through it (689, 739, 799)                             |
+| `/v1/report/data`                                                            | `report-nx`           | needs a report sid                                                                                      |
+| `POST` on most read endpoints                                                | `method-nx`           | GET only                                                                                                |
 
 ### Three open questions for the WL integrations team
 
@@ -174,13 +175,13 @@ the dates were ignored.
 
 One uid, one endpoint, same session:
 
-| Query | Visits | Range |
-|---|---|---|
-| `{ uid }` | **0** | — |
-| `{ uid, is_past: 1 }` | **402** | 2021-01-30 .. 2025-02-20 |
-| `{ uid, dtu_start, dtu_end }` (2025) | 0 | no `is_past`, so still the future list |
-| `{ uid, is_past, dtu_start, dtu_end }` (2025) | 3 | the window **narrows** |
-| `{ uid, is_past, 1990 .. 2030 }` | **402** | identical — widening changes nothing |
+| Query                                         | Visits  | Range                                  |
+| --------------------------------------------- | ------- | -------------------------------------- |
+| `{ uid }`                                     | **0**   | —                                      |
+| `{ uid, is_past: 1 }`                         | **402** | 2021-01-30 .. 2025-02-20               |
+| `{ uid, dtu_start, dtu_end }` (2025)          | 0       | no `is_past`, so still the future list |
+| `{ uid, is_past, dtu_start, dtu_end }` (2025) | 3       | the window **narrows**                 |
+| `{ uid, is_past, 1990 .. 2030 }`              | **402** | identical — widening changes nothing   |
 
 **`is_past=1` alone returns the client's complete past.** 402 is not a page and
 not a cap; widening the window to 1990–2030 returned the same rows over the same
@@ -217,18 +218,18 @@ was, though — `is_past` already makes the per-client route cheap.
 ### `id_visit` is the outcome — and the docs hide it twice
 
 Measured 27 Aug 2026. `/v1/schedule/page/element` returns `id_visit`, documented
-as *"the status of the visit"*, one of the `WlVisitSid` constants:
+as _"the status of the visit"_, one of the `WlVisitSid` constants:
 
-| Code | Constant | Docs say |
-|---|---|---|
-| 1 | BOOK | Active reservation — the client is going to attend |
-| 2 | WAIT | On the wait list |
-| 3 | ATTEND | Client has attended the session |
-| 4 | PENALTY | Client has cancelled his reservation **too late** |
-| 5 | TRUANCY | Client has missed the session **without cancellation** |
-| 6 | CANCEL | Client has cancelled **in time and without penalty** |
-| 7 | PENDING | Registered, but ATTEND/TRUANCY/PENALTY undecided — *"must be set manually by staff"* |
-| 8 | REMOVE | Removed; hidden everywhere in WL but kept in their database |
+| Code | Constant | Docs say                                                                             |
+| ---- | -------- | ------------------------------------------------------------------------------------ |
+| 1    | BOOK     | Active reservation — the client is going to attend                                   |
+| 2    | WAIT     | On the wait list                                                                     |
+| 3    | ATTEND   | Client has attended the session                                                      |
+| 4    | PENALTY  | Client has cancelled his reservation **too late**                                    |
+| 5    | TRUANCY  | Client has missed the session **without cancellation**                               |
+| 6    | CANCEL   | Client has cancelled **in time and without penalty**                                 |
+| 7    | PENDING  | Registered, but ATTEND/TRUANCY/PENALTY undecided — _"must be set manually by staff"_ |
+| 8    | REMOVE   | Removed; hidden everywhere in WL but kept in their database                          |
 
 **So a cancellation IS reported**, and a late one is told apart from a timely
 one. Two doc defects hid it:
@@ -245,13 +246,13 @@ one. Two doc defects hid it:
    back to top level, which is correct either way — but "the docs put it in the
    wrong place" was our error, not theirs.
 
-**`is_checkin` is not attendance.** Docs: *"If true, then this visit is ready to
-be checked in. If false, then this visit can't be checked in."* It was true on
+**`is_checkin` is not attendance.** Docs: _"If true, then this visit is ready to
+be checked in. If false, then this visit can't be checked in."_ It was true on
 **0 of 4,423** sessions, so reading it as attendance left the royalty signal
 empty.
 
 **`dt_cancel` is the cancel-by deadline, and now the docs say so in words.**
-*"The latest date and time for when the visit can be canceled without penalty."*
+_"The latest date and time for when the visit can be canceled without penalty."_
 That matches the earlier measurement of 24h before start on 40 of 40 visits
 exactly. Re-measured 27 Aug 2026 over 200 stored `page/element` payloads: the
 only key matching `/cancel/i` with a date in it is `dt_cancel`, every value in
@@ -260,13 +261,13 @@ on 200 of 200 and is a **permission**, not an event.
 
 ### A cancellation timestamp DOES exist — twice — just not where we looked
 
-This section used to say *"no cancellation timestamp exists anywhere in the
-208-path spec"*. **That was wrong**, and it was wrong because the search stopped
+This section used to say _"no cancellation timestamp exists anywhere in the
+208-path spec"_. **That was wrong**, and it was wrong because the search stopped
 at the endpoints this project already calls. Reviewed against the published
 OpenAPI spec on 27 Aug 2026:
 
-**1. `dt_date_cancel`** — *"The date/time when the session was canceled in UTC.
-Only used for appointments."* It is on
+**1. `dt_date_cancel`** — _"The date/time when the session was canceled in UTC.
+Only used for appointments."_ It is on
 `Schedule/ScheduleList/StaffApp/ScheduleList{,ByToken}Model` — the same StaffApp
 endpoint recorded below as "the REST path is not published". So the field was
 one unreachable endpoint away, not absent.
@@ -281,22 +282,22 @@ column from it without proving which event it records.**
 **2. `Profile/Activity/{List,Element}Model`** — a per-client, timestamped event
 log, and the one route that is unambiguous about who acted:
 
-| Field | Meaning |
-|---|---|
-| `dt_date_gmt` / `dt_date_local` | when the activity happened |
-| `id_type` | one of `WlLoginActivityTypeSid` |
-| `k_id` | *"Object ID, for example, class period ID for books and visits"* |
-| `html_message` / `s_message` | *"Description of the action, who and what did"* |
+| Field                           | Meaning                                                          |
+| ------------------------------- | ---------------------------------------------------------------- |
+| `dt_date_gmt` / `dt_date_local` | when the activity happened                                       |
+| `id_type`                       | one of `WlLoginActivityTypeSid`                                  |
+| `k_id`                          | _"Object ID, for example, class period ID for books and visits"_ |
+| `html_message` / `s_message`    | _"Description of the action, who and what did"_                  |
 
 The constants say plainly what the visit statuses only imply:
 
-| Constant | Value | Docs say |
-|---|---|---|
-| `CLASS_CANCEL` | 3 | **"Client cancelled a class."** |
-| `APPOINTMENT_CANCEL` | 28 | **"Client cancels an appointment."** |
-| `ENROLLMENT_CANCEL` | 18 | Client cancels an enrolment |
-| `CLASS_VISIT` / `APPOINTMENT_VISIT` | 15 / 23 | Client attends |
-| `CLASS_BOOK` / `APPOINTMENT_BOOK` | 2 / 27 | Client books |
+| Constant                            | Value   | Docs say                             |
+| ----------------------------------- | ------- | ------------------------------------ |
+| `CLASS_CANCEL`                      | 3       | **"Client cancelled a class."**      |
+| `APPOINTMENT_CANCEL`                | 28      | **"Client cancels an appointment."** |
+| `ENROLLMENT_CANCEL`                 | 18      | Client cancels an enrolment          |
+| `CLASS_VISIT` / `APPOINTMENT_VISIT` | 15 / 23 | Client attends                       |
+| `CLASS_BOOK` / `APPOINTMENT_BOOK`   | 2 / 27  | Client books                         |
 
 **The same file-name defect hides these too.** The spec links the enum as
 `RsLoginActivityTypeSid` — **404**. It is `Wl/Login/WlLoginActivityTypeSid.php`.
@@ -306,15 +307,15 @@ try the `Wl`-prefixed name before concluding the data is not published.**
 
 Three costs to weigh before building on route 2, none of them measured yet:
 
-- **N+1.** The list returns *"each activity as an ID number"* and nothing else,
+- **N+1.** The list returns _"each activity as an ID number"_ and nothing else,
   so every activity needs its own `element` call.
 - **No date filter.** `List` takes only `k_business` and `uid`. There is no
   window to narrow, which is the shape `selectAll` exists to defend against.
 - **`k_id` cannot identify an occurrence.** It is a class period, and a class
   period **repeats weekly** (see the `k_class_period` trap below). Two
   cancellations of the same weekly class produce two rows with the same `k_id`,
-  and the timestamp on the row is when the client *cancelled*, not when the
-  session *was*. Pinning an activity to one occurrence needs the booking, not
+  and the timestamp on the row is when the client _cancelled_, not when the
+  session _was_. Pinning an activity to one occurrence needs the booking, not
   just this log.
 
 ### The spec is a floor, not a contract
@@ -349,11 +350,11 @@ Worth trying before asking WL anything: the SDK scheme is derived, not guessed.
 The StaffApp schedule list is worth reaching for three fields beyond
 `dt_date_cancel`:
 
-| Field | Docs say | Why it matters here |
-|---|---|---|
-| `is_arrive` | *"For appointments: true if user has checked-in; false otherwise. For classes always null."* | Makes Q9 — is check-in used consistently for private lessons — **measurable** instead of a question for the client |
-| `a_staff_info[].is_staff_change` | *"true means staff is substituted"* | A royalty is paid to whoever taught. Nothing else in the API says a substitution happened |
-| `dt_confirm` | *"Will be zero date + time in case appointment is not yet confirmed by client"* | Confirmation is a client act with a time on it |
+| Field                            | Docs say                                                                                     | Why it matters here                                                                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `is_arrive`                      | _"For appointments: true if user has checked-in; false otherwise. For classes always null."_ | Makes Q9 — is check-in used consistently for private lessons — **measurable** instead of a question for the client |
+| `a_staff_info[].is_staff_change` | _"true means staff is substituted"_                                                          | A royalty is paid to whoever taught. Nothing else in the API says a substitution happened                          |
+| `dt_confirm`                     | _"Will be zero date + time in case appointment is not yet confirmed by client"_              | Confirmation is a client act with a time on it                                                                     |
 
 ### Attendance is NOT class-only — that was our parameter bug (settled live 31 Aug 2026)
 
@@ -362,14 +363,14 @@ value for `k_class_period` that you have specified does not exist". Measured
 21 Aug → 31 Aug 2026: **681 dead attendance rows out of 1,018**, every one for an
 appointment. That was recorded here as "the endpoint is class-only".
 
-**It is not.** WL's spec summarises the endpoint as *"clients attending a class,
-**appointment**, or event session"* and documents two mutually exclusive
+**It is not.** WL's spec summarises the endpoint as _"clients attending a class,
+**appointment**, or event session"_ and documents two mutually exclusive
 parameters:
 
-| Parameter | Docs say |
-|---|---|
-| `k_class_period` | *"The class period key. **Not used if requesting information for an appointment.**"* |
-| `k_appointment` | *"The appointment key. **Not used if requesting information for a class or event session.**"* |
+| Parameter        | Docs say                                                                                      |
+| ---------------- | --------------------------------------------------------------------------------------------- |
+| `k_class_period` | _"The class period key. **Not used if requesting information for an appointment.**"_          |
+| `k_appointment`  | _"The appointment key. **Not used if requesting information for a class or event session.**"_ |
 
 `session.k_period` holds a `k_appointment` for appointment rows (see
 `src/sync/client-sessions.ts:93`), and we only ever sent it **as
@@ -379,10 +380,10 @@ endpoint recorded as blocked for days.
 
 **Probed live, one past and one upcoming appointment:**
 
-| Sent as | Result |
-|---|---|
-| `k_class_period=<appointment key>` | `id-nx`, both |
-| **`k_appointment=<appointment key>`** | **200, one attendee, both** |
+| Sent as                                  | Result                                                                                             |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `k_class_period=<appointment key>`       | `id-nx`, both                                                                                      |
+| **`k_appointment=<appointment key>`**    | **200, one attendee, both**                                                                        |
 | `k_appointment=` with no `dt_date_local` | **also 200** — a `k_appointment` names one occurrence, unlike a class period, which repeats weekly |
 
 And the outcome is real: `id_visit` **3 ATTEND** on the past appointment,
@@ -397,14 +398,14 @@ reach; they were not being read at all.
 **THE APPOINTMENT RECORD IS A DIFFERENT SHAPE.** It is not the class record minus
 a few fields:
 
-| | class record | appointment record |
-|---|---|---|
-| `id_visit` | yes | **yes** |
-| `k_visit`, `uid` | yes | yes |
-| `is_attend` / `is_visit` / `is_truancy` / `is_penalty` | yes | **absent** |
-| **`dt_register`** (check-in time) | yes | **absent** |
-| `is_unpaid`, `is_free`, `is_deposit` | partly | yes |
-| names | `s_firstname` / `s_lastname` | `text_firstname` / `text_lastname` / `s_name` |
+|                                                        | class record                 | appointment record                            |
+| ------------------------------------------------------ | ---------------------------- | --------------------------------------------- |
+| `id_visit`                                             | yes                          | **yes**                                       |
+| `k_visit`, `uid`                                       | yes                          | yes                                           |
+| `is_attend` / `is_visit` / `is_truancy` / `is_penalty` | yes                          | **absent**                                    |
+| **`dt_register`** (check-in time)                      | yes                          | **absent**                                    |
+| `is_unpaid`, `is_free`, `is_deposit`                   | partly                       | yes                                           |
+| names                                                  | `s_firstname` / `s_lastname` | `text_firstname` / `text_lastname` / `s_name` |
 
 Two consequences worth stating plainly:
 
@@ -421,14 +422,14 @@ Two consequences worth stating plainly:
 Sampled 29 stored payloads / 55 client records on 27 Aug 2026. **Every field is
 present on 55 of 55:**
 
-| Field | What it is |
-|---|---|
-| `id_visit` | WL's own visit status, and here the spec links the **correct** `WlVisitSid` |
-| `dt_register` | *"The date the client checked in for the visit, in UTC"* — a real check-in **time**, which this project stores nowhere |
-| `is_attend` / `is_visit` | attended |
-| `is_truancy` / `is_penalty` / `is_pending` | booleans mirroring TRUANCY 5, PENALTY 4, PENDING 7 |
-| `dt_book`, `k_visit`, `uid_book` | already read — **but see below: for appointments `dt_book` and `uid_book` are absent** |
-| `url-cancel`, `url-cancel-admin` | note the **hyphens** — not the usual `_` convention |
+| Field                                      | What it is                                                                                                             |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `id_visit`                                 | WL's own visit status, and here the spec links the **correct** `WlVisitSid`                                            |
+| `dt_register`                              | _"The date the client checked in for the visit, in UTC"_ — a real check-in **time**, which this project stores nowhere |
+| `is_attend` / `is_visit`                   | attended                                                                                                               |
+| `is_truancy` / `is_penalty` / `is_pending` | booleans mirroring TRUANCY 5, PENALTY 4, PENDING 7                                                                     |
+| `dt_book`, `k_visit`, `uid_book`           | already read — **but see below: for appointments `dt_book` and `uid_book` are absent**                                 |
+| `url-cancel`, `url-cancel-admin`           | note the **hyphens** — not the usual `_` convention                                                                    |
 
 Observed `id_visit` distribution: **1 BOOK 45 (81.8%), 3 ATTEND 8 (14.5%),
 7 PENDING 2 (3.6%)**. So real outcomes are arriving on a call this project
@@ -440,7 +441,7 @@ makes `id_visit` the authoritative field the whole royalty rule turns on.
 and `a_list_wait` were empty every time.
 
 **There is no cancelled bucket, and that is a trap.** The spec defines
-`a_list_active` as *"clients ... who haven't confirmed or **canceled**"*. A client
+`a_list_active` as _"clients ... who haven't confirmed or **canceled**"_. A client
 who cancels therefore **disappears from the response** rather than appearing with
 a cancelled status. Absence from an attendance list is not evidence they never
 booked, and a class cancellation cannot be counted from this endpoint at all —
@@ -451,13 +452,13 @@ only from `id_visit` on a visit we already know about.
 Probed live 21 Aug 2026. `profile/purchase/list` carries NO money; the receipt does,
 one call per `k_purchase`:
 
-| Block | Holds | Maps to |
-|---|---|---|
-| `a_price` (keyed object) | `m_sum`, `m_discount`, `m_tax`, `m_tip`, `m_total`, `text_currency` | `purchase` totals |
-| `a_purchase_item[]` | per item `m_price_total`, `text_currency` | `purchase_item` money |
-| `a_pay_method[]` | `text_pay_method`, `m_amount`, `text_currency` | `purchase_payment` |
-| `a_account_rest[]` | `text_method`, `m_amount` (can be **negative** — a balance, not a payment), `text_currency` | `purchase_account_credit` |
-| `a_customer` | `text_name`, `text_mail`, `text_phone` — the payer as printed, **without a uid** | `purchase.payer_name/email/phone` |
+| Block                    | Holds                                                                                       | Maps to                           |
+| ------------------------ | ------------------------------------------------------------------------------------------- | --------------------------------- |
+| `a_price` (keyed object) | `m_sum`, `m_discount`, `m_tax`, `m_tip`, `m_total`, `text_currency`                         | `purchase` totals                 |
+| `a_purchase_item[]`      | per item `m_price_total`, `text_currency`                                                   | `purchase_item` money             |
+| `a_pay_method[]`         | `text_pay_method`, `m_amount`, `text_currency`                                              | `purchase_payment`                |
+| `a_account_rest[]`       | `text_method`, `m_amount` (can be **negative** — a balance, not a payment), `text_currency` | `purchase_account_credit`         |
+| `a_customer`             | `text_name`, `text_mail`, `text_phone` — the payer as printed, **without a uid**            | `purchase.payer_name/email/phone` |
 
 `a_customer`'s shape comes from the WL Postman collection (bid-334942 v1.2026-07-22),
 not a live probe — the 21 Aug probe recorded only the money blocks. Task 008 carries
@@ -508,16 +509,16 @@ The same call that answers "who was this for" (above) returns 87 fields. Beyond
 the recipient, these map to `purchase_item` (task 023, migration `0013`), with
 live population over 109 dev items:
 
-| Field | → purchase_item | Live | Notes |
-|---|---|---|---|
-| `sid_value` | same | 109 | `appointment` ×91, `service-membership` ×11, `service-limit` ×6, `class-period` ×1. The only field that says whether a row is a membership. |
-| `i_payment_period` | same | 11 | Always `1` so far. |
-| `m_period_price` | same | 11 | `96.00`, `230.00`, `329.00`, and `0.00` on eight. |
-| `is_hold` / `dt_hold_start` / `dt_hold_end` | same | **0** | Never observed — task 008. |
-| `is_cancel_pending` | same | **0** | Never observed — task 008. |
-| `dt_cancel` | same | 10 | Real timestamps. `dl_cancel`, the local twin, was 0/109 and is not stored. |
-| `is_renew` / `i_renew` | same | 9 / 3 | `can_renew` was 0/109 and is not stored. |
-| `m_refund` | same | 5 | **Negative**: `-280.00`, `-230.00`, `-70.00`, `-42.50`. |
+| Field                                       | → purchase_item | Live  | Notes                                                                                                                                       |
+| ------------------------------------------- | --------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sid_value`                                 | same            | 109   | `appointment` ×91, `service-membership` ×11, `service-limit` ×6, `class-period` ×1. The only field that says whether a row is a membership. |
+| `i_payment_period`                          | same            | 11    | Always `1` so far.                                                                                                                          |
+| `m_period_price`                            | same            | 11    | `96.00`, `230.00`, `329.00`, and `0.00` on eight.                                                                                           |
+| `is_hold` / `dt_hold_start` / `dt_hold_end` | same            | **0** | Never observed — task 008.                                                                                                                  |
+| `is_cancel_pending`                         | same            | **0** | Never observed — task 008.                                                                                                                  |
+| `dt_cancel`                                 | same            | 10    | Real timestamps. `dl_cancel`, the local twin, was 0/109 and is not stored.                                                                  |
+| `is_renew` / `i_renew`                      | same            | 9 / 3 | `can_renew` was 0/109 and is not stored.                                                                                                    |
+| `m_refund`                                  | same            | 5     | **Negative**: `-280.00`, `-230.00`, `-70.00`, `-42.50`.                                                                                     |
 
 **Trap: `m_refund` is the string `"0"` when nothing was refunded** — not `"0.00"`,
 not `""`. A truthiness check stores a zero refund against every unrefunded item in
@@ -535,19 +536,19 @@ One call per `uid`. The body IS the record (not keyed). It is the enrichment the
 staff list defers — staff arrive with names but no contact detail. Fields that map
 to `person` columns:
 
-| Field | → person | Notes |
-|---|---|---|
-| `s_mail` | `email` | **The primary email.** The client report exposes only a *secondary* email, so GHL matching waits for this. |
-| `s_first_name` / `s_last_name` | `first_name` / `last_name` | |
-| `s_phone` / `s_phone_home` / `s_phone_work` | `phone` / `phone_home` / `phone_work` | Already `+`-prefixed; `""` when unset. |
-| `dt_birth` | `date_of_birth` | Bare date (`"1989-11-14"`) or `""` — never a datetime. |
-| `k_login_type` / `text_login_type` | same | Label only — never used to decide who teaches. |
+| Field                                       | → person                              | Notes                                                                                                      |
+| ------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `s_mail`                                    | `email`                               | **The primary email.** The client report exposes only a _secondary_ email, so GHL matching waits for this. |
+| `s_first_name` / `s_last_name`              | `first_name` / `last_name`            |                                                                                                            |
+| `s_phone` / `s_phone_home` / `s_phone_work` | `phone` / `phone_home` / `phone_work` | Already `+`-prefixed; `""` when unset.                                                                     |
+| `dt_birth`                                  | `date_of_birth`                       | Bare date (`"1989-11-14"`) or `""` — never a datetime.                                                     |
+| `k_login_type` / `text_login_type`          | same                                  | Label only — never used to decide who teaches.                                                             |
 
 Trap: WL returns `""` (not null/absent) for an unset phone or `dt_birth`. Read `""`
 as null and OMIT it from the upsert, or a refresh blanks a value another source set.
 Also carried but **not stored** (no person column, out of 6.1 scope): `id_gender`
 (a number), `text_address` / `text_city` / `text_postal`. `/v1/member/info` gives a
-login-mail *URL*, not the address; `/v1/profile/email` is an email→uid lookup
+login-mail _URL_, not the address; `/v1/profile/email` is an email→uid lookup
 (needs `text_mail`); `/v1/profile/setting` is notification flags only.
 
 ### `/v1/schedule/class/list` — the schedule, and the ONE endpoint that wants a bare date (probed live 25 Aug 2026)
@@ -565,17 +566,17 @@ with the client base. The uid is context, not a filter.
 
 `a_session` carries, per occurrence:
 
-| Field | → session | Notes |
-|---|---|---|
-| `k_class_period` | `k_period` | **Repeats weekly** — see the trap below. |
-| `dt_date` | `dt_start_utc` | Global time. |
-| `dtl_date` | `dtl_start_local` | Local, as WL sends it. Never re-derive it. |
-| `text_timezone` | same | `"ET"` — an abbreviation, not an IANA zone. |
-| `i_book` / `i_capacity` / `i_wait` | `i_booked` / `i_capacity` / `i_wait` | |
-| `is_event` / `is_cancel` | `is_event` / `is_cancelled_studio` | **Strings `"0"`/`"1"`**, not booleans. |
-| `is_virtual` / `is_wait_list_enabled` | same | These two ARE real booleans. |
-| `url_book` | `url_book` | WL-generated, carries the period and start time. |
-| `a_staff` / `a_staff_uid` | `session_staff` | k_staff and person uid, positionally paired. |
+| Field                                 | → session                            | Notes                                            |
+| ------------------------------------- | ------------------------------------ | ------------------------------------------------ |
+| `k_class_period`                      | `k_period`                           | **Repeats weekly** — see the trap below.         |
+| `dt_date`                             | `dt_start_utc`                       | Global time.                                     |
+| `dtl_date`                            | `dtl_start_local`                    | Local, as WL sends it. Never re-derive it.       |
+| `text_timezone`                       | same                                 | `"ET"` — an abbreviation, not an IANA zone.      |
+| `i_book` / `i_capacity` / `i_wait`    | `i_booked` / `i_capacity` / `i_wait` |                                                  |
+| `is_event` / `is_cancel`              | `is_event` / `is_cancelled_studio`   | **Strings `"0"`/`"1"`**, not booleans.           |
+| `is_virtual` / `is_wait_list_enabled` | same                                 | These two ARE real booleans.                     |
+| `url_book`                            | `url_book`                           | WL-generated, carries the period and start time. |
+| `a_staff` / `a_staff_uid`             | `session_staff`                      | k_staff and person uid, positionally paired.     |
 
 **The trap: a class id repeats.** `k_class_period` 18448467 came back SIX times in
 one 38-day window — one per week, same id, six dates. Keyed on the id alone, five
@@ -605,10 +606,10 @@ its outcome filled in later); backfill is impossible from here.
 
 **Two shapes, told apart by which key WL fills:**
 
-| | `k_appointment` | `k_class_period` | `k_service` |
-|---|---|---|---|
-| private appointment | set | null | set |
-| class booking | null | set | null |
+|                     | `k_appointment` | `k_class_period` | `k_service` |
+| ------------------- | --------------- | ---------------- | ----------- |
+| private appointment | set             | null             | set         |
+| class booking       | null            | set              | null        |
 
 The element body also carries `a_staff` (`k_staff` + `s_name_full`) — for
 appointments this is the only place the teacher appears — plus `is_checkin`,
@@ -668,8 +669,8 @@ the `/v1/service*` family. The real catalogue lives under `/v1/appointment/book/
   `f_online`, `f_deposit`) and `html_description`. At 244238: **9 services**.
 - **`/v1/appointment/book/service/category`** — **per-location** (`k_location`).
   `a_category` is an **array** of `{ k_service_category, s_title, i_sort (numeric
-  string), hide_application }`. At 244238: 3 categories.
-- **The gap (Q19):** this list is the *bookable* subset only — 9 services, while staff
+string), hide_application }`. At 244238: 3 categories.
+- **The gap (Q19):** this list is the _bookable_ subset only — 9 services, while staff
   records reference ~200 and appointments name services absent here. So a referenced
   service that is not in the list is stored `is_resolved = false` (see DATA-MODEL),
   not failed. `/v1/catalog/list` and `/v1/catalog/staff/catalog/list` return shop
@@ -677,16 +678,16 @@ the `/v1/service*` family. The real catalogue lives under `/v1/appointment/book/
 
 ### Field notes worth remembering
 
-| Field | Note |
-|---|---|
-| `uid` | 8 digits, the person id. Text |
-| `k_staff` | 6 digits, the staff id. Text |
-| `uid_staff` | always equals `uid` — a duplicate field, not a third id |
-| `text_member` | 9 digits, the UI's "Client ID #". **Not** the uid, often empty, search-only |
-| `k_login_type` | client type key, e.g. `1260510` = "Staff Client Profile" |
-| Phones | already full international — `+NNNNNNNNNNN` (12) or `+NNNN-NNN-NNNN` (14) |
-| `is_require` | inconsistently typed: `true`, `"1"`, `"0"` in the same response |
-| `m_*` | money, always a quoted string |
+| Field              | Note                                                                                     |
+| ------------------ | ---------------------------------------------------------------------------------------- |
+| `uid`              | 8 digits, the person id. Text                                                            |
+| `k_staff`          | 6 digits, the staff id. Text                                                             |
+| `uid_staff`        | always equals `uid` — a duplicate field, not a third id                                  |
+| `text_member`      | 9 digits, the UI's "Client ID #". **Not** the uid, often empty, search-only              |
+| `k_login_type`     | client type key, e.g. `1260510` = "Staff Client Profile"                                 |
+| Phones             | already full international — `+NNNNNNNNNNN` (12) or `+NNNN-NNN-NNNN` (14)                |
+| `is_require`       | inconsistently typed: `true`, `"1"`, `"0"` in the same response                          |
+| `m_*`              | money, always a quoted string                                                            |
 | Client-type counts | 13 types on this business; 47 clients are "Staff Client Profile" while only 20 are staff |
 
 ### Client groups, visit status, relationships and webhooks (task 038, Nov 2026)
@@ -756,6 +757,18 @@ deployment, a V1 subscription, or WL encoding the key or digest differently.
 `wl_webhook_rejected` now records which of these would have matched; write the answer
 here when the next refused delivery is seen.
 
+**Measured 30 Nov 2026, 18:39–18:43 IST: WL does NOT sign as its guide says.** Nine real
+retries (`userAgentIsWl: true`, `business: "ours"`, topic
+`client.appointment.schedule.updated`, `meta_data.version "1"`, generated 27 Nov) were
+refused with **every** `wouldMatch` false, while the same key signs a hand-made request
+correctly. The header is **88 base64 characters**; the guide's scheme makes **44** (32
+bytes). 88 is 64 bytes: either base64 of the **hex text** of an HMAC-SHA256 (PHP's
+`base64_encode(hash_hmac('sha256', …))` without its `true` flag; WL runs on PHP) or a
+raw HMAC-SHA512. Note also `version "1"`: these retries may be signed over the V1 body.
+The check now accepts each candidate, over the whole and the V1 bodies, and
+`wl_webhook_received` logs `scheme` = which one matched. **Write the matched scheme here
+when the first one is accepted, then narrow `wlSignatureScheme` to it.**
+
 **A sync gap, found and not yet explained.** For uid `34064623`, October 2026:
 WL's Attendance History shows 12 attended appointments, this database held 11.
 The missing visit (`k_visit 793205237`, 17 Oct 13:00 local, "Live Performance
@@ -780,7 +793,7 @@ behaviour is recorded here.
   `/uploads/<account>/<form id>/<submission id>/…`. **Confirmed on the first real
   submission, 25 Nov 2026**: every field above as documented, the hidden `lessonId`
   returned as a plain text answer. Top-level keys: `id, form_id, ip, created_at,
-  status, new, flag, notes, updated_at, answers`.
+status, new, flag, notes, updated_at, answers`.
 - **A hidden field is printed on the submission PDF.** The test submission's PDF
   (Inbox → Download PDF, 25 Nov 2026) showed a "Lesson ID" row with the UUID between FI
   and Signature. "Hidden" applies to the form page only.
@@ -850,12 +863,12 @@ does not apply.
 
 ### The token has contacts scope only
 
-| Endpoint | Result |
-|---|---|
-| `GET /contacts/` | ✅ 200 |
-| `GET /locations/{id}` | ❌ 401 *token is not authorized for this scope* |
-| `GET /users/` | ❌ 401 |
-| `GET /opportunities/pipelines` | ❌ 401 |
+| Endpoint                       | Result                                          |
+| ------------------------------ | ----------------------------------------------- |
+| `GET /contacts/`               | ✅ 200                                          |
+| `GET /locations/{id}`          | ❌ 401 _token is not authorized for this scope_ |
+| `GET /users/`                  | ❌ 401                                          |
+| `GET /opportunities/pipelines` | ❌ 401                                          |
 
 Only read was tested. **Write scope is unverified** — matching will need it to set a
 contact id, and there are 22,865 real contacts, so check the scopes in
@@ -896,24 +909,24 @@ A contact object has **38 keys**. `customFields` and `tags` were present on
 
 **`customFields` is sparse, and only three fields exist.**
 
-| | |
-|---|---|
-| Contacts with an **empty** `customFields` array | **254 of 325 (78%)** |
-| Distinct field ids in the whole location's data | **3** |
-| Shape | `[{id, value}]`, `value` always a string in this data |
+|                                                 |                                                       |
+| ----------------------------------------------- | ----------------------------------------------------- |
+| Contacts with an **empty** `customFields` array | **254 of 325 (78%)**                                  |
+| Distinct field ids in the whole location's data | **3**                                                 |
+| Shape                                           | `[{id, value}]`, `value` always a string in this data |
 
-| Field id | Contacts | Values |
-|---|---|---|
-| `ibhlYPvuAeAA3N8iJqv6` | 54 | `DJ`, `PIANO`, `LIVE SOUND`, `VOICE`, `MUSIC PRODUCTION` |
-| `7NBvgQs2s08waeVnsl6J` | 21 | 20 distinct, 9–190 chars — free text |
-| `f48pVfYaewIDJl35G1X1` | 2 | 1 distinct, 12 chars |
+| Field id               | Contacts | Values                                                   |
+| ---------------------- | -------- | -------------------------------------------------------- |
+| `ibhlYPvuAeAA3N8iJqv6` | 54       | `DJ`, `PIANO`, `LIVE SOUND`, `VOICE`, `MUSIC PRODUCTION` |
+| `7NBvgQs2s08waeVnsl6J` | 21       | 20 distinct, 9–190 chars — free text                     |
+| `f48pVfYaewIDJl35G1X1` | 2        | 1 distinct, 12 chars                                     |
 
 **The contact response carries field ids, never field names.** The mapping is
 `GET /locations/{locationId}/customFields`, and that is in the 401 list above —
 this token has contacts scope only. So a stored field can be reported but not
 labelled until either the client says what it is, or the token gains
 `locations.readonly`. Guessing from the values is exactly the trap: the first one
-*reads* like a programme, which is what makes a wrong name believable.
+_reads_ like a programme, which is what makes a wrong name believable.
 
 **`tags` is a flat array of lowercase strings.** 44 distinct; 1–11 per contact, 2
 typical. The mix matters more than the count — program codes sit next to
@@ -948,7 +961,6 @@ env change rather than a code change.
 A real UUID, on every response — unlike WL's `k_log`. Worth storing and quoting on
 a support ticket.
 
-
 ## `/v1/report/query` — the only endpoint that lists clients
 
 Measured 26 Aug 2026. `cid_report` 689 is WL's "Client List". It agrees with the
@@ -959,17 +971,17 @@ one for one. 1,285 across every status.
 
 Measured 26 Aug 2026, full paged counts:
 
-| `o_member_status` | Distinct clients |
-|---|---|
-| `[]` (empty) | **1,285** — every status |
-| `[3]` | **517** — the portal's "Activated" |
-| `[1]` | 1,285 — **ignored**, returns everyone |
-| `[2]` | 1,285 — **ignored**, returns everyone |
+| `o_member_status` | Distinct clients                      |
+| ----------------- | ------------------------------------- |
+| `[]` (empty)      | **1,285** — every status              |
+| `[3]`             | **517** — the portal's "Activated"    |
+| `[1]`             | 1,285 — **ignored**, returns everyone |
+| `[2]`             | 1,285 — **ignored**, returns everyone |
 
 So `[3]` is the only value that restricts; WL treats any other code as no filter.
-And the report ROW has no activated/deactivated field — only a client *type* label
+And the report ROW has no activated/deactivated field — only a client _type_ label
 (`text_client_type`, e.g. "Cancelled Client"), which is **not** the status: "Inactive
-Client" and "SDC Client" appear among the activated 517 *and* among the deactivated
+Client" and "SDC Client" appear among the activated 517 _and_ among the deactivated
 remainder. Consequence for the sync: to know each client's activation we fetch `[3]`
 (the activated set) and `[]` (everyone), and tag `person.is_active` by membership —
 there is no single-call way to get status per row. See migration 0027.
@@ -979,11 +991,11 @@ there is no single-call way to get status per row. See migration 0027.
 The response is `status: "ok"` with `a_row: []` while the report is still being
 built. The only thing that says so is `id_report_status`:
 
-| `id_report_status` | WL's meaning (Support, Oct 2026) | What we observed |
-|---|---|---|
-| `1` | Queued — waiting to generate | not seen yet |
-| `2` | Generating — in progress, data may be partial | `dtu_complete` null. **The rows are meaningless, not empty.** We called this "queued" until WL said otherwise |
-| `3` | Ready — generation complete | `dtu_complete` set. Zero rows now genuinely means nobody |
+| `id_report_status` | WL's meaning (Support, Oct 2026)              | What we observed                                                                                              |
+| ------------------ | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `1`                | Queued — waiting to generate                  | not seen yet                                                                                                  |
+| `2`                | Generating — in progress, data may be partial | `dtu_complete` null. **The rows are meaningless, not empty.** We called this "queued" until WL said otherwise |
+| `3`                | Ready — generation complete                   | `dtu_complete` set. Zero rows now genuinely means nobody                                                      |
 
 WL says higher values exist internally for report lifecycle management and
 "shouldn't surface in normal use". The code needs no change for any of this:
@@ -991,11 +1003,11 @@ ready is `3` **and** `dtu_complete`, and everything else is "not yet".
 
 Error values, as WL Support explained them:
 
-| `status` | Cause | What to do |
-|---|---|---|
-| `offset-large` | `i_offset` above **100,000** | narrow the date range or filters. The full transaction history is 34,255 rows (Oct 2026), about a third of the way there |
-| `sort-invalid` | a non-zero `i_limit` with no `s_sort` | always send `s_sort` |
-| `refresh-active` | WL could not reproduce it | **reproduced 1 Oct 2026**: `is_refresh: 1` while that filter's build is already generating (see the transaction-report section). Poll instead |
+| `status`         | Cause                                 | What to do                                                                                                                                    |
+| ---------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `offset-large`   | `i_offset` above **100,000**          | narrow the date range or filters. The full transaction history is 34,255 rows (Oct 2026), about a third of the way there                      |
+| `sort-invalid`   | a non-zero `i_limit` with no `s_sort` | always send `s_sort`                                                                                                                          |
+| `refresh-active` | WL could not reproduce it             | **reproduced 1 Oct 2026**: `is_refresh: 1` while that filter's build is already generating (see the transaction-report section). Poll instead |
 
 A filter matching nobody and a filter matching 229 people **both** returned 0
 rows on the first call and differed only on the second. Trusting the first answer
@@ -1051,9 +1063,9 @@ Probed for one client whose portal profile shows a single note ("$15 VIP
 Discount Monthly", "Added by <staff member> on May 28, 2025"). `o_note` is not
 an object in the row — `a_field` names two flat columns:
 
-| Field id | Value for that client |
-|---|---|
-| `o_note.has_note` | `true` |
+| Field id                | Value for that client                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------------------- |
+| `o_note.has_note`       | `true`                                                                                                  |
 | `o_note.text_note_list` | `"<!DOCTYPE html>\n<html>\n<head>\n</head>\n<body>\n<p>$15 VIP Discount Monthly</p>\n</body>\n</html>"` |
 
 - **Always a full HTML document**, never plain text. 260 of 524 activated clients
@@ -1087,8 +1099,8 @@ Stored by `0064` in `wl_client_note`; see DATA-MODEL.
 `k_login_type` `1260510` is "Staff Client Profile" — **25 activated**, exactly
 what the portal shows, and the same 25 names.
 
-`docs/DATA-MODEL.md` previously recorded this approach as rejected: *"47 clients
-carry it; only 20 are staff"*. That measurement was over **every status**, where
+`docs/DATA-MODEL.md` previously recorded this approach as rejected: _"47 clients
+carry it; only 20 are staff"_. That measurement was over **every status**, where
 the count is indeed 47. On activated clients it is 25. The old finding was not
 wrong, it was counting a different population.
 
@@ -1099,21 +1111,21 @@ The response carries `a_dynamic`: one entry per configured column, with
 `is_show` / `is_store` / `is_order` flags. It is how to decode a `field-*` id
 without guessing, and it confirmed every mapping independently of the CSV:
 
-| Field id | WL's own `text_title` |
-|---|---|
-| `field-general-1` | Last Name |
-| `field-general-2` | First Name |
-| `field-general-3` | **Username** |
-| `field-general-4` | Phone Number |
-| `field-general-5` | Home Phone Number |
-| `field-general-6` | Work Phone Number |
-| `field-general-7` | Date of Birth |
-| `field-general-8` | Gender |
+| Field id                             | WL's own `text_title`            |
+| ------------------------------------ | -------------------------------- |
+| `field-general-1`                    | Last Name                        |
+| `field-general-2`                    | First Name                       |
+| `field-general-3`                    | **Username**                     |
+| `field-general-4`                    | Phone Number                     |
+| `field-general-5`                    | Home Phone Number                |
+| `field-general-6`                    | Work Phone Number                |
+| `field-general-7`                    | Date of Birth                    |
+| `field-general-8`                    | Gender                           |
 | `field-general-9` / `-city` / `-zip` | Address / City / ZIP-Postal Code |
-| `field-general-11` | **Client ID** |
-| `field-general-12` | Referred by |
-| `field-general-14` | Status |
-| `field-general-15` | Time Zone |
+| `field-general-11`                   | **Client ID**                    |
+| `field-general-12`                   | Referred by                      |
+| `field-general-14`                   | Status                           |
+| `field-general-15`                   | Time Zone                        |
 
 Two of those are worth stating out loud.
 
@@ -1134,28 +1146,27 @@ decoder ring, not the key.
 https://apidoc.wellnessliving.io/v1reportquery-28700318e0 documents every request
 field and the `a_dynamic` map. It says **nothing** about:
 
-* the endpoint being asynchronous — no mention of `id_report_status`,
+- the endpoint being asynchronous — no mention of `id_report_status`,
   `dtu_queue`, `dtu_start`, `dtu_complete`, `s_report`, `i_cas_change`
-* what the `id_report_date` values mean
-* what the member-status codes are
+- what the `id_report_date` values mean
+- what the member-status codes are
 
 All three were established by measurement, and all three decide whether a sync
 returns the right people or silently returns none. `/v1/report/data` is a
 **different** endpoint (GET, `id_report` rather than `cid_report`) and is not what
 we use.
 
-
 ### The report lifecycle, confirmed by WL Support (31 Aug 2026)
 
 Support named five states:
 
-| State | Meaning |
-|---|---|
-| Generating | being generated |
-| Saving | data generated, **file still being written — not retrievable** |
-| Completed | ready |
-| Cancelled | generation stopped |
-| Error | generation finished with errors |
+| State      | Meaning                                                        |
+| ---------- | -------------------------------------------------------------- |
+| Generating | being generated                                                |
+| Saving     | data generated, **file still being written — not retrievable** |
+| Completed  | ready                                                          |
+| Cancelled  | generation stopped                                             |
+| Error      | generation finished with errors                                |
 
 > "For 'is it ready to retrieve', the reliable check is status = Completed **with
 > the result/download link populated**. Saving is an intermediate state, so don't
@@ -1166,14 +1177,14 @@ Support named five states:
 `dtu_complete` set and `text_error` empty. **Which number is Cancelled and which
 is Error is not known**, and `src/wl/report.ts` deliberately does not guess:
 
-* **ready** = `id_report_status = 3` **and** `dtu_complete` set. Two signals, which
+- **ready** = `id_report_status = 3` **and** `dtu_complete` set. Two signals, which
   is Support's rule stated in the fields this endpoint actually returns. Status
   alone is exactly the Saving trap.
-* **failed** = `text_error` non-empty. A field WL really sends, so an errored
+- **failed** = `text_error` non-empty. A field WL really sends, so an errored
   report is caught without inventing a status mapping. Checked first: a report
   that finished with errors is finished, and polling on would burn the budget and
   then blame a timeout.
-* **anything else** = keep waiting, and when the polls run out the error names the
+- **anything else** = keep waiting, and when the polls run out the error names the
   last `id_report_status`, whether `dtu_complete` was set, and any `text_error`.
   An unmapped Cancelled or Error still ends in a timeout — but a diagnosable one.
 
@@ -1194,23 +1205,22 @@ batch one is right for a bulk pull. We call `cid_report` **689**, which requires
 `o_date` and accepts empty filters, so it behaves like the batch one. That is
 inference, not confirmation.
 
-
 ## The two transaction reports — cid 739 and 799
 
 Measured live against dev on **17 Sep 2026**, after WL's integrations team named
 them. Both work. `POST /v1/report/query`, the same endpoint as the client list.
 
-| | 739 "All Transactions (Item View)" | 799 "All Transactions (Payment View)" |
-|---|---|---|
-| Fields in `a_field` | **141** | **140** |
-| Rows, 2025 only | 1,934 | 2,160 |
-| Rows, `1980-01-01 .. today`, **Cash mode** (no accounting key — see below) | 10,913 | 10,196 |
-| Rows, `1980-01-01 .. 2026-09-09`, **Accrual and cash** (measured 1 Oct 2026) | **34,255** | — |
-| Pages at `i_limit` 1000 | 11 (Cash) · **35** (Accrual and cash) | 11 (Cash) |
-| Build time, full history | **90s** (27 polls) in Cash mode; a full Accrual-and-cash build plus read took ~4 min | ~60s |
-| Build time, a 7-day window | **6s** (2 polls) | — |
-| Page read time | 2–4s | **8–11s** |
-| Earliest row | 2020-09-14 | 2021-06-09 |
+|                                                                              | 739 "All Transactions (Item View)"                                                   | 799 "All Transactions (Payment View)" |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------- |
+| Fields in `a_field`                                                          | **141**                                                                              | **140**                               |
+| Rows, 2025 only                                                              | 1,934                                                                                | 2,160                                 |
+| Rows, `1980-01-01 .. today`, **Cash mode** (no accounting key — see below)   | 10,913                                                                               | 10,196                                |
+| Rows, `1980-01-01 .. 2026-09-09`, **Accrual and cash** (measured 1 Oct 2026) | **34,255**                                                                           | —                                     |
+| Pages at `i_limit` 1000                                                      | 11 (Cash) · **35** (Accrual and cash)                                                | 11 (Cash)                             |
+| Build time, full history                                                     | **90s** (27 polls) in Cash mode; a full Accrual-and-cash build plus read took ~4 min | ~60s                                  |
+| Build time, a 7-day window                                                   | **6s** (2 polls)                                                                     | —                                     |
+| Page read time                                                               | 2–4s                                                                                 | **8–11s**                             |
+| Earliest row                                                                 | 2020-09-14                                                                           | 2021-06-09                            |
 
 ### `i_limit` 1000 works, and `s_report` is stable across pages
 
@@ -1232,11 +1242,11 @@ This section said "ONE key" from 17 Sep to 1 Oct 2026, and it was wrong.
 `o_purchase_accrual_cash` is the portal's **Accounting method** selector. WL
 Support (Danial, Oct 2026) gave the values:
 
-| Value | Means |
-|---|---|
-| 1 | Accrual — account balance / gift card purchases only |
-| 2 | Cash — cash and other real-money methods. **This is what you get when the key is omitted** |
-| 3 | Accrual and cash — everything; matches the portal's "Accrual and cash" |
+| Value | Means                                                                                      |
+| ----- | ------------------------------------------------------------------------------------------ |
+| 1     | Accrual — account balance / gift card purchases only                                       |
+| 2     | Cash — cash and other real-money methods. **This is what you get when the key is omitted** |
+| 3     | Accrual and cash — everything; matches the portal's "Accrual and cash"                     |
 
 **What leaving it out cost, and how it looked.** Every sale settled from a
 client's account balance was dropped. This business bills its monthly
@@ -1250,13 +1260,13 @@ difference" therefore proves nothing.
 
 **Measured 1 Oct 2026, mode 3 against the portal:**
 
-| | API, key omitted | API, key = 3 | Portal (Accrual and cash) |
-|---|---|---|---|
-| 739, 1 Jan 2025: net sales / total paid | $12,087.50 / $12,027.50 | **$13,738.50 / $13,738.50** | $13,738.50 / $13,738.50 |
-| 799, 1 Jan 2025: rows | 54 | **62** (8 "Account Debited", $1,711.00) | 57 transactions + 5 failed |
-| 739, full history to 9 Sep 2026: rows | 10,851 | **34,255** (22,150 paid by Account) | — |
-| 739, full history: total paid | $2,964,730.92 | **$5,243,133.68** | $5,243,133.68 |
-| 739, full history: sales tax | $148.05 | **$177.45** | $177.45 |
+|                                         | API, key omitted        | API, key = 3                            | Portal (Accrual and cash)  |
+| --------------------------------------- | ----------------------- | --------------------------------------- | -------------------------- |
+| 739, 1 Jan 2025: net sales / total paid | $12,087.50 / $12,027.50 | **$13,738.50 / $13,738.50**             | $13,738.50 / $13,738.50    |
+| 799, 1 Jan 2025: rows                   | 54                      | **62** (8 "Account Debited", $1,711.00) | 57 transactions + 5 failed |
+| 739, full history to 9 Sep 2026: rows   | 10,851                  | **34,255** (22,150 paid by Account)     | —                          |
+| 739, full history: total paid           | $2,964,730.92           | **$5,243,133.68**                       | $5,243,133.68              |
+| 739, full history: sales tax            | $148.05                 | **$177.45**                             | $177.45                    |
 
 Total paid and tax match **to the cent** over the full history, so mode 3
 returns every row the portal has. Mode 3 also returns every account-settled row
@@ -1266,14 +1276,14 @@ with a `k_pay_transaction`, so the 799 writer drops nothing.
 1 Oct 2026 from the raw rows, every rule below reproduces the portal to the cent
 except where marked:
 
-| Tile | 739 Item View | 799 Transaction View |
-|---|---|---|
-| Items / Transactions | `i_quantity`, status 2 only, without the 664 manual account adjustments (`m_total_paid` null): **32,149 against the portal's 32,169**, the one tile still 20 short | rows, without status 3 (failed) |
-| Total Net Sales | **`o_net_sale.m_amount`**, all rows. `m_net_sale` is $47,592.09 over (next section) | `m_net_sale`, without status 3 |
-| Sales Tax | `m_total_tax`, all rows | `m_total_tax`, all rows |
-| Failed Transactions / Amount | — | status 3 rows; their `m_total_paid` |
-| Total Paid | `m_total_paid`, all rows | **`o_total_paid.m_amount`**, without status 3 (next section) |
-| Total Accounts Balance | `m_account_change`, without status 12 | `m_account_change`, all rows |
+| Tile                         | 739 Item View                                                                                                                                                      | 799 Transaction View                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| Items / Transactions         | `i_quantity`, status 2 only, without the 664 manual account adjustments (`m_total_paid` null): **32,149 against the portal's 32,169**, the one tile still 20 short | rows, without status 3 (failed)                              |
+| Total Net Sales              | **`o_net_sale.m_amount`**, all rows. `m_net_sale` is $47,592.09 over (next section)                                                                                | `m_net_sale`, without status 3                               |
+| Sales Tax                    | `m_total_tax`, all rows                                                                                                                                            | `m_total_tax`, all rows                                      |
+| Failed Transactions / Amount | —                                                                                                                                                                  | status 3 rows; their `m_total_paid`                          |
+| Total Paid                   | `m_total_paid`, all rows                                                                                                                                           | **`o_total_paid.m_amount`**, without status 3 (next section) |
+| Total Accounts Balance       | `m_account_change`, without status 12                                                                                                                              | `m_account_change`, all rows                                 |
 
 On 739 the full history to 9 Sep 2026 matched on all five tiles but items. On 799
 the rules were proven on 1 Jan 2025 (all seven tiles) and by the CSV
@@ -1294,12 +1304,12 @@ A money cell arrives twice: a plain column (`m_net_sale`, `m_total_paid`) and an
 portal, its CSV export and its tiles show **`o_*.m_amount`**. Neither is
 documented; this is measured:
 
-| Field pair | Report | Disagree on | What the rows are |
-|---|---|---|---|
-| `m_net_sale` / `o_net_sale.m_amount` | 739 | 110 of 34,255 | all **Account Payments**: the portal shows the amount paid ($1,346.15) where `m_net_sale` says $1,863.90 |
-| `m_total_paid` / `o_total_paid.m_amount` | 799 | 16 of 33,064 | all **Account Adjustment / Account Credited**, Mar–Apr 2026: `m_total_paid` null, `o_total_paid.m_amount` set, $11,648.40 in all |
-| `o_total_paid.m_amount` | 739 | — | null on every row; `m_total_paid` is the only paid value and matches the portal |
-| `o_net_sale` | 799 | — | not in the report at all |
+| Field pair                               | Report | Disagree on   | What the rows are                                                                                                                |
+| ---------------------------------------- | ------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `m_net_sale` / `o_net_sale.m_amount`     | 739    | 110 of 34,255 | all **Account Payments**: the portal shows the amount paid ($1,346.15) where `m_net_sale` says $1,863.90                         |
+| `m_total_paid` / `o_total_paid.m_amount` | 799    | 16 of 33,064  | all **Account Adjustment / Account Credited**, Mar–Apr 2026: `m_total_paid` null, `o_total_paid.m_amount` set, $11,648.40 in all |
+| `o_total_paid.m_amount`                  | 739    | —             | null on every row; `m_total_paid` is the only paid value and matches the portal                                                  |
+| `o_net_sale`                             | 799    | —             | not in the report at all                                                                                                         |
 
 The likely reading of the 799 case: an account credit moves no money in (so the
 plain column is empty), and the object carries a `k_pay_transaction` the portal
@@ -1316,12 +1326,12 @@ reloaded**, not refreshed. An upsert would store each changed row a second time.
 
 ### The rest of the filter
 
-* Omit `o_date` → `end-date-not-set`. There is no "everything" mode.
-* `id_report_date` is **not** required here. On the client list it is, and it
+- Omit `o_date` → `end-date-not-set`. There is no "everything" mode.
+- `id_report_date` is **not** required here. On the client list it is, and it
   means CLIENT SINCE date; on these it is the transaction date and needs no code.
-* **A bare `YYYY-MM-DD` is accepted.** This is the opposite of the `dt_date`
+- **A bare `YYYY-MM-DD` is accepted.** This is the opposite of the `dt_date`
   trap: `dl_` is a local date and wants no time component.
-* `json_filter` may be sent as an **object or a JSON string** — both produced the
+- `json_filter` may be sent as an **object or a JSON string** — both produced the
   identical `s_report`, so WL normalises it. We send the object.
 
 ### It filters the TRANSACTION date, not the purchase date
@@ -1335,7 +1345,7 @@ and a payment for an old purchase is not missed.
 This is the one that would have cost a week. On the client list (cid 689), a
 report still building answers `a_row: []`; the danger there is reading an empty
 list as "no clients". On **739 and 799 a queued build answered with 50 rows** —
-the *previous* build's.
+the _previous_ build's.
 
 So on these reports "the response has rows" is evidence of nothing at all. A
 reader that trusted it would store last week's money as this week's and report a
@@ -1386,27 +1396,27 @@ portal filter uses: one id, a list of ids, or a small object for a range. **None
 of these is sent today.** They are listed so the next one is not guessed at, since
 an unknown key is silently ignored.
 
-| Key | Filters by |
-|---|---|
-| `o_payment_method` | payment method |
-| `o_payment_status` | transaction status |
-| `o_purchase_location` | location |
-| `o_purchase_source` | booking source (web / mobile) |
-| `o_purchase_tag` | revenue category |
-| `o_search` | free text: client, item or purchase id |
-| `o_discount_apply` / `o_discount_code` | whether a discount applied / which codes |
-| `o_introductory` | introductory offers |
-| `o_member_group` | client group |
-| `o_card_system` | credit card type |
-| `o_payment_frequency` | one-time vs recurring |
-| `o_purchase_option_account` / `_appointment` / `_class` / `_deal` / `_gym_visit` / `_package` / `_resource` / `_video` | purchase-option category |
-| `o_purchase_other` | plain-text purchases, tips, manual transactions |
-| `o_purchase_owner` | client vs money-owner in the client column |
-| `o_purchase_renew` | auto-renew purchases |
-| `o_purchase_tax_list` | specific taxes |
-| `o_sale_deposit` | deposit sales |
-| `o_shop_product` | specific products |
-| `o_coupon` | gift card purchases |
+| Key                                                                                                                    | Filters by                                      |
+| ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `o_payment_method`                                                                                                     | payment method                                  |
+| `o_payment_status`                                                                                                     | transaction status                              |
+| `o_purchase_location`                                                                                                  | location                                        |
+| `o_purchase_source`                                                                                                    | booking source (web / mobile)                   |
+| `o_purchase_tag`                                                                                                       | revenue category                                |
+| `o_search`                                                                                                             | free text: client, item or purchase id          |
+| `o_discount_apply` / `o_discount_code`                                                                                 | whether a discount applied / which codes        |
+| `o_introductory`                                                                                                       | introductory offers                             |
+| `o_member_group`                                                                                                       | client group                                    |
+| `o_card_system`                                                                                                        | credit card type                                |
+| `o_payment_frequency`                                                                                                  | one-time vs recurring                           |
+| `o_purchase_option_account` / `_appointment` / `_class` / `_deal` / `_gym_visit` / `_package` / `_resource` / `_video` | purchase-option category                        |
+| `o_purchase_other`                                                                                                     | plain-text purchases, tips, manual transactions |
+| `o_purchase_owner`                                                                                                     | client vs money-owner in the client column      |
+| `o_purchase_renew`                                                                                                     | auto-renew purchases                            |
+| `o_purchase_tax_list`                                                                                                  | specific taxes                                  |
+| `o_sale_deposit`                                                                                                       | deposit sales                                   |
+| `o_shop_product`                                                                                                       | specific products                               |
+| `o_coupon`                                                                                                             | gift card purchases                             |
 
 ### ⚠ One large read of 799 returns repeated rows and drops real ones
 
@@ -1444,15 +1454,15 @@ matched one-to-one on date and minute, client, total paid, status, items and
 method. Subtotal, net sales, tax, purchase total, paid, account change, status,
 method, items and revenue category then compared on every pair:
 
-| Export | Rows | Result |
-|---|---|---|
-| 14 Sep 2020 – 1 May 2021 | 980 | every row and column matches |
-| 1 May – 31 Dec 2021 | 2,223 | every row and column matches |
-| 2022 | 4,381 | every row and column matches |
-| 2023 | 6,096 | every row and column matches |
-| 2024 | 6,778 | every row and column matches |
-| 2025 | 7,525 | every row and column matches |
-| 2026 to 1 Oct | 6,047 | every row matches; Total Paid only via `o_total_paid.m_amount` (16 rows) |
+| Export                   | Rows  | Result                                                                   |
+| ------------------------ | ----- | ------------------------------------------------------------------------ |
+| 14 Sep 2020 – 1 May 2021 | 980   | every row and column matches                                             |
+| 1 May – 31 Dec 2021      | 2,223 | every row and column matches                                             |
+| 2022                     | 4,381 | every row and column matches                                             |
+| 2023                     | 6,096 | every row and column matches                                             |
+| 2024                     | 6,778 | every row and column matches                                             |
+| 2025                     | 7,525 | every row and column matches                                             |
+| 2026 to 1 Oct            | 6,047 | every row matches; Total Paid only via `o_total_paid.m_amount` (16 rows) |
 
 The CSV columns, as fields: Subtotal = `m_sale` (not `m_amount`, the unit price),
 Total Net Sales = `m_net_sale`, Purchase Total = `m_total_amount`, Total Paid =
@@ -1463,18 +1473,18 @@ reports; the 17 Dec 2020 the one-window read showed was the defect above.
 
 ### What is still unknown about these two
 
-* The last **20 items** of the portal's full-history "Net Items Sold" on 739
+- The last **20 items** of the portal's full-history "Net Items Sold" on 739
   (32,169 against 32,149). Every other tile matches; a per-year portal figure or
   the full Item View CSV would locate them.
-* What `o_total_paid.m_amount` means on an Account Credited row, and why
+- What `o_total_paid.m_amount` means on an Account Credited row, and why
   `m_total_paid` is null there - asked of nobody yet.
-* Why one large 799 read repeats rows at offsets 15000-16999 (section above).
-* Whether the item report now covers **every** purchase item. In Cash mode it
+- Why one large 799 read repeats rows at offsets 15000-16999 (section above).
+- Whether the item report now covers **every** purchase item. In Cash mode it
   could not (10,913 rows against 20,561 stored purchase items). In Accrual and
   cash it returns 34,255 rows, more than `purchase_item` holds, but nobody has
   matched the two item by item.
-* Whether 1000 is the maximum `i_limit`. 500 and 1000 behave the same; **5000
+- Whether 1000 is the maximum `i_limit`. 500 and 1000 behave the same; **5000
   answers HTTP 502** (measured during the Sep 2026 reconciliation). Anything in
   between is untested.
-* Whether there is a limit on concurrent report builds, or a rate limit on
+- Whether there is a limit on concurrent report builds, or a rate limit on
   `/v1/report/query` — asked, not yet answered.

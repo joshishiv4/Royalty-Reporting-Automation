@@ -14,11 +14,14 @@ For what the system IS, read [ARCHITECTURE.md](ARCHITECTURE.md) and
 
 **Task 041, stage 1 — LIVE since 30 Nov 2026, but WL's real deliveries are refused.**
 
-Update, 30 Nov evening: both repos are on `main` and deployed. A hand-signed test
-passes end to end; ~30 real deliveries (17:44–17:51 IST) all got 401, cause unknown
-because refusals were not logged. Branch `features/HRRAFEBAV-174-V2` adds
-`wl_webhook_rejected` with a diagnosis (RUNBOOK has the table for reading it). **Next:**
-merge and deploy it, wait for WL's next retry, read `wouldMatch`, fix whatever it names.
+Update, 30 Nov night: the diagnosis (`wl_webhook_rejected`, #53/#54) is on `main` and
+named the cause. WL's real signature is **88 base64 characters**, not the guide's 44, so
+WL does not sign as its guide says (WL-API-NOTES has the measurement). Branch
+`features/HRRAFEBAV-174-V2` now accepts the two 88-character candidates and logs which
+one matched as `scheme`. **Next:** merge and deploy it, wait for WL's next retry (or mark
+a lesson attended), find `wl_webhook_received` with `business: "ours"`, write its
+`scheme` into WL-API-NOTES and narrow `wlSignatureScheme` to that one. If it is still
+refused, read `signature.decoded` (RUNBOOK table) and ask WL to confirm the key.
 
 The notes below are from earlier the same day, before deployment.
 [`Tasks/backlog/041-wellnessliving-webhook/`](../Tasks/backlog/041-wellnessliving-webhook/)

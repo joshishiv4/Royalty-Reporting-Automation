@@ -6,6 +6,7 @@ import {
   diagnoseWlRejection,
   summariseWlDelivery,
   wlSignatureMatches,
+  wlSignatureScheme,
 } from '../src/http/wl-webhook.js';
 
 /**
@@ -98,6 +99,78 @@ describe('wlSignatureMatches - base64 HMAC-SHA256 over the raw bytes', () => {
   it('refuses a body changed by one byte', () => {
     const changed = new TextEncoder().encode(RAW.replace('0012345', '0012346'));
     expect(wlSignatureMatches(changed, sign(RAW), KEY)).toBe(false);
+  });
+});
+
+/**
+ * 30 Nov 2026: WL's real signatures are 88 base64 characters, not the guide's 44.
+ * Each 64-byte candidate is accepted, over the whole body and the V1 bodies, and
+ * the route logs which one matched.
+ */
+describe("wlSignatureScheme - WL's real 88-character signatures", () => {
+  const bytes = new TextEncoder().encode(RAW);
+  const parsed = JSON.parse(RAW) as Record<string, unknown>;
+  const rest = { ...parsed };
+  delete rest.meta_data;
+  const v1 = JSON.stringify(rest);
+  const v1Php = v1.replace(/\//g, '\\/');
+
+  /** PHP's base64_encode(hash_hmac('sha256', $body, $key)) - the hex TEXT, encoded. */
+  const hexText = (body: string, key = KEY) =>
+    Buffer.from(createHmac('sha256', key).update(body).digest('hex')).toString('base64');
+  const sha512 = (body: string, key = KEY) =>
+    createHmac('sha512', key).update(body).digest('base64');
+
+  it('the documented scheme is still accepted, and named', () => {
+    expect(wlSignatureScheme(bytes, sign(RAW), KEY)).toBe('sha256/whole');
+  });
+
+  it('both candidates are 88 characters, like the real header', () => {
+    expect(hexText(RAW)).toHaveLength(88);
+    expect(sha512(RAW)).toHaveLength(88);
+  });
+
+  it.each([
+    ['sha256-hex-text/whole', () => hexText(RAW)],
+    ['sha256-hex-text/without-meta', () => hexText(v1)],
+    ['sha256-hex-text/without-meta-php', () => hexText(v1Php)],
+    ['sha512/whole', () => sha512(RAW)],
+    ['sha512/without-meta', () => sha512(v1)],
+    ['sha512/without-meta-php', () => sha512(v1Php)],
+  ])('%s is accepted and named', (scheme, sig) => {
+    expect(wlSignatureScheme(bytes, sig(), KEY)).toBe(scheme);
+    expect(wlSignatureMatches(bytes, sig(), KEY)).toBe(true);
+  });
+
+  it('every candidate under the wrong key is refused', () => {
+    for (const sig of [hexText(RAW, 'nope-0000'), sha512(RAW, 'nope-0000'), hexText(v1, 'x')]) {
+      expect(wlSignatureScheme(bytes, sig, KEY)).toBeNull();
+    }
+  });
+
+  it('a candidate over a changed body is refused', () => {
+    const changed = new TextEncoder().encode(RAW.replace('0012345', '0012346'));
+    expect(wlSignatureScheme(changed, hexText(RAW), KEY)).toBeNull();
+    expect(wlSignatureScheme(changed, sha512(RAW), KEY)).toBeNull();
+  });
+
+  it('the route answers 200 to a hex-text signature and logs the scheme', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = route();
+    const res = await r.POST(delivery(RAW, { 'x-signature-256': hexText(RAW) }));
+    expect(res.status).toBe(200);
+    await Promise.all(r.started);
+    expect(JSON.parse(r.logged[0] ?? '')).toMatchObject({
+      msg: 'wl_webhook_received',
+      scheme: 'sha256-hex-text/whole',
+    });
+  });
+
+  it('a refused 88-character hex-text signature is recognised without the key', () => {
+    const d = diagnoseWlRejection(bytes, hexText(RAW, 'nope-0000'), KEY);
+    expect(d.signature.decoded).toEqual({ bytes: 64, isHexText: true });
+    const s = diagnoseWlRejection(bytes, sha512(RAW, 'nope-0000'), KEY);
+    expect(s.signature.decoded).toEqual({ bytes: 64, isHexText: false });
   });
 });
 
@@ -201,6 +274,7 @@ describe('/api/wellnessliving-webhook - the door', () => {
     expect(JSON.parse(line)).toMatchObject({
       msg: 'wl_webhook_received',
       stage: 'listen-only',
+      scheme: 'sha256/whole',
       topic: 'schedule.visit',
       business: 'ours',
       version: '2',
@@ -294,7 +368,12 @@ describe('diagnoseWlRejection - which alternative scheme would have matched', ()
     const d = diagnoseWlRejection(bytes, sign(RAW, 'nope-0000000000'), KEY);
     expect(d).toEqual({
       reason: 'mismatch',
-      signature: { present: true, length: 44, shape: 'base64' },
+      signature: {
+        present: true,
+        length: 44,
+        shape: 'base64',
+        decoded: { bytes: 32, isHexText: false },
+      },
       wouldMatch: none,
     });
   });
@@ -325,7 +404,7 @@ describe('diagnoseWlRejection - which alternative scheme would have matched', ()
   it('a hex digest is recognised, and its shape reported as hex', () => {
     const hex = createHmac('sha256', KEY).update(RAW).digest('hex');
     const d = diagnoseWlRejection(bytes, hex, KEY);
-    expect(d.signature).toEqual({ present: true, length: 64, shape: 'hex' });
+    expect(d.signature).toEqual({ present: true, length: 64, shape: 'hex', decoded: null });
     expect(d.wouldMatch).toEqual({ ...none, hexDigest: true });
   });
 
@@ -361,7 +440,7 @@ describe('diagnoseWlRejection - which alternative scheme would have matched', ()
     });
     expect(diagnoseWlRejection(bytes, null, KEY)).toEqual({
       reason: 'no-signature',
-      signature: { present: false, length: 0, shape: 'none' },
+      signature: { present: false, length: 0, shape: 'none', decoded: null },
       wouldMatch: null,
     });
   });
