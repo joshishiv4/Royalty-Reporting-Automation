@@ -30,6 +30,115 @@ export function wlSignatureMatches(
   return secretMatches(presented?.trim(), expected);
 }
 
+/**
+ * Why a delivery was refused, and whether a LIKELY ALTERNATIVE signing scheme
+ * would have accepted it - so a log line can tell "the key is wrong" apart from
+ * "WellnessLiving signs differently from its guide".
+ *
+ * Measured 30 Nov 2026: about 30 deliveries from WellnessLiving's User-Agent were
+ * refused 401 in the first minutes after deploy, while a test signed exactly as
+ * the guide says passed. The route logged nothing for a refusal, so the cause
+ * could not be seen. This exists to make the next one visible.
+ *
+ * Only booleans and lengths come out. The key, the expected signature and the
+ * presented one are never returned, so nothing here can leak them.
+ */
+export interface WlRejectionDiagnosis {
+  readonly reason: 'no-key' | 'no-signature' | 'mismatch';
+  readonly signature: {
+    readonly present: boolean;
+    readonly length: number;
+    /** The character class of the header, not its value. */
+    readonly shape: 'base64' | 'hex' | 'other' | 'none';
+  };
+  /** Each true = that variant of the scheme would have matched. Null when no key. */
+  readonly wouldMatch: {
+    /** V1: the body WITHOUT `meta_data`, as JSON.stringify writes it. */
+    readonly v1WithoutMetaData: boolean;
+    /** V1, written as PHP's json_encode does by default (`\/`, `\uXXXX`). */
+    readonly v1WithoutMetaDataPhp: boolean;
+    /** The right HMAC sent as hex instead of base64. */
+    readonly hexDigest: boolean;
+    /** The key used after base64-decoding it. */
+    readonly keyBase64Decoded: boolean;
+    /** The key used after hex-decoding it. */
+    readonly keyHexDecoded: boolean;
+    /** The body with surrounding whitespace removed (a relay that trimmed it). */
+    readonly trimmedBody: boolean;
+  } | null;
+}
+
+/** PHP json_encode's default output: slashes and every non-ASCII char escaped. */
+function phpJson(value: unknown): string {
+  return (
+    JSON.stringify(value)
+      .replace(/\//g, '\\/')
+      // JSON.stringify has already escaped every control character, so anything
+      // outside printable ASCII + DEL here is non-ASCII text.
+      .replace(/[^\x20-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  );
+}
+
+function signatureShape(sig: string): WlRejectionDiagnosis['signature']['shape'] {
+  if (/^[0-9a-f]+$/i.test(sig) && sig.length % 2 === 0) return 'hex';
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(sig)) return 'base64';
+  return 'other';
+}
+
+/**
+ * Diagnoses a delivery that wlSignatureMatches has ALREADY refused. Cheap: a
+ * handful of HMACs over a small body.
+ */
+export function diagnoseWlRejection(
+  rawBody: Uint8Array,
+  presented: string | null,
+  key: string | undefined,
+): WlRejectionDiagnosis {
+  const sig = presented?.trim() ?? '';
+  const signature = {
+    present: sig.length > 0,
+    length: sig.length,
+    shape: sig.length === 0 ? ('none' as const) : signatureShape(sig),
+  };
+  const secret = key?.trim() ?? '';
+  if (secret.length === 0) return { reason: 'no-key', signature, wouldMatch: null };
+  if (sig.length === 0) return { reason: 'no-signature', signature, wouldMatch: null };
+
+  const hmac = (k: string | Buffer, message: string | Uint8Array) =>
+    createHmac('sha256', k).update(message);
+  const matches = (k: string | Buffer, message: string | Uint8Array) =>
+    secretMatches(sig, hmac(k, message).digest('base64'));
+
+  let withoutMeta: unknown = undefined;
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(rawBody));
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const rest: Record<string, unknown> = { ...(parsed as Record<string, unknown>) };
+      delete rest.meta_data;
+      withoutMeta = rest;
+    }
+  } catch {
+    withoutMeta = undefined;
+  }
+
+  const b64Key = /^[A-Za-z0-9+/]+={0,2}$/.test(secret) ? Buffer.from(secret, 'base64') : null;
+  const hexKey = /^([0-9a-f]{2})+$/i.test(secret) ? Buffer.from(secret, 'hex') : null;
+  const text = new TextDecoder().decode(rawBody);
+
+  return {
+    reason: 'mismatch',
+    signature,
+    wouldMatch: {
+      v1WithoutMetaData: withoutMeta !== undefined && matches(secret, JSON.stringify(withoutMeta)),
+      v1WithoutMetaDataPhp: withoutMeta !== undefined && matches(secret, phpJson(withoutMeta)),
+      hexDigest: secretMatches(sig.toLowerCase(), hmac(secret, rawBody).digest('hex')),
+      keyBase64Decoded: b64Key !== null && b64Key.length > 0 && matches(b64Key, rawBody),
+      keyHexDecoded: hexKey !== null && matches(hexKey, rawBody),
+      trimmedBody: text.trim() !== text && matches(secret, text.trim()),
+    },
+  };
+}
+
 /** Whose business a delivery says it is for. The id itself is never logged. */
 export type BusinessVerdict = 'ours' | 'other' | 'unknown';
 

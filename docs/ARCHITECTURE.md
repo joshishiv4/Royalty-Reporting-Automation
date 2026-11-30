@@ -277,7 +277,7 @@ behaviour of doing nothing unless asked.
 | Supabase reachability and key acceptance                    | [`src/supabase/health.ts`](../src/supabase/health.ts) |
 | Supabase writes/reads (PostgREST over fetch)                | [`src/supabase/client.ts`](../src/supabase/client.ts) |
 | Constant-time bearer check for routes, and `secretMatches` for a key that arrives outside a header (the Jotform webhook) | [`src/http/bearer.ts`](../src/http/bearer.ts)         |
-| WellnessLiving's V2 webhook signature (`base64(HMAC-SHA256(key, raw bytes))`, constant time, base64 not hex) and the log-safe summary of a delivery: topic, field names, id values — never names, the key or the business id | [`src/http/wl-webhook.ts`](../src/http/wl-webhook.ts) |
+| WellnessLiving's V2 webhook signature (`base64(HMAC-SHA256(key, raw bytes))`, constant time, base64 not hex) and the log-safe summary of a delivery (topic, field names, id values); for a REFUSED delivery, `diagnoseWlRejection`: which likely alternative scheme would have matched, as booleans only, so a wrong key can be told apart from WL signing differently. Never logs names, the key, a signature or the business id | [`src/http/wl-webhook.ts`](../src/http/wl-webhook.ts) |
 | Reading a JSON body whatever shape the platform hands it in | [`src/http/body.ts`](../src/http/body.ts)             |
 | Route request/response shapes                               | [`src/http/types.ts`](../src/http/types.ts)           |
 | Provider selection                                          | [`src/secrets/index.ts`](../src/secrets/index.ts)     |
@@ -626,7 +626,9 @@ portal proxy.ts  matches POST + "/" + that User-Agent, before any session work;
                  returns OUR status code (no answer in ~4 s → 504)
 POST /api/wellnessliving-webhook
 route    raw bytes → base64(HMAC-SHA256(WL_WEBHOOK_KEY)) == X-Signature-256 ?
-           no / key unset → 401 (WL retries with backoff for up to 3 days)
+           no / key unset → 401 (WL retries with backoff for up to 3 days); under
+                            waitUntil, wl_webhook_rejected {reason, signature shape,
+                            wouldMatch: V1 / PHP-V1 / hex / decoded key / trimmed body}
            yes            → 200 AT ONCE; under waitUntil, one log line:
                             wl_webhook_received {topic, business: ours|other|unknown,
                             version, fields, ids}

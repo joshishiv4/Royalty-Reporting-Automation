@@ -12,7 +12,15 @@ For what the system IS, read [ARCHITECTURE.md](ARCHITECTURE.md) and
 
 ## 1. The one thing to do next
 
-**Task 041, stage 1 — listen to WellnessLiving's webhook: BUILT, not yet deployed.**
+**Task 041, stage 1 — LIVE since 30 Nov 2026, but WL's real deliveries are refused.**
+
+Update, 30 Nov evening: both repos are on `main` and deployed. A hand-signed test
+passes end to end; ~30 real deliveries (17:44–17:51 IST) all got 401, cause unknown
+because refusals were not logged. Branch `features/HRRAFEBAV-174-V2` adds
+`wl_webhook_rejected` with a diagnosis (RUNBOOK has the table for reading it). **Next:**
+merge and deploy it, wait for WL's next retry, read `wouldMatch`, fix whatever it names.
+
+The notes below are from earlier the same day, before deployment.
 [`Tasks/backlog/041-wellnessliving-webhook/`](../Tasks/backlog/041-wellnessliving-webhook/)
 has the full plan and progress. Updated 30 Nov 2026 (later the same day):
 
