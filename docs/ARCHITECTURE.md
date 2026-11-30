@@ -100,9 +100,10 @@ correctly does not start.
 | Client groups (member/group/list?is_return_members=1 → member_group + member_group_member, replaced each run; a group is a student's FI)                                                                                                                                                                                                                                                                                                                                                                                                                             | [`src/sync/member-groups.ts`](../src/sync/member-groups.ts)                 |
 | Lesson sign-off, task 038 phase 1 (attended SDC lesson in a sign-off class → one `lesson_signoff` row → one email to `SIGNOFF_TO` with a prefilled Jotform link; Course Code / Date / FI formatting, the class and FI rules, the never-twice guarantee)                                                                                                                                                                                                                                                                                                              | [`src/sync/lesson-signoff.ts`](../src/sync/lesson-signoff.ts)               |
 | Lesson sign-off phase 2, signatures: new Jotform submissions → `jotform_submission`, each matched to its lesson by the hidden `lessonId`, visible fields re-checked, verdicts `signed / mismatch / unknown-lesson / no-signature / duplicate`                                                                                                                                                                                                                                                                                                                        | [`src/sync/lesson-signoff-check.ts`](../src/sync/lesson-signoff-check.ts)   |
-| Lesson sign-off phase 2, reminders: the +3 d / +7 d / month-end − 3 d schedule in studio time, one reminder per due step, and the month-end unsigned list                                                                                                                                                                                                                                                                                                                                                                                                            | [`src/sync/lesson-signoff-remind.ts`](../src/sync/lesson-signoff-remind.ts) |
+| Lesson sign-off phase 2, reminders: the +3 d / +7 d / month-end − 3 d schedule in studio time, one reminder per due step; the month-end email (`sendDueMonthReports`: short with the sheet link, or the full list without one) and `readMonth`, which the email and the sheet both read a month through                                                                                                                                                                                                                                                                                                                                                                                                            | [`src/sync/lesson-signoff-remind.ts`](../src/sync/lesson-signoff-remind.ts) |
 | Lesson sign-off phase 3, Drive filing: a **signed** lesson's PDF (made by Jotform's Drive integration, `<submission id>.pdf` in one drop folder) moved into `<MONTH> / <MONTH> - UNMERGED / <FI> - <MONTH>` and renamed `First-Last-MM-DD-YYYY-HHMMAM.pdf`; folders found before made, once per run; crash recovery by the file's `lessonSignoffId` tag; the 24-hour missing-PDF alert                                                                                                                                                                               | [`src/sync/lesson-signoff-file.ts`](../src/sync/lesson-signoff-file.ts)     |
 | Lesson sign-off, task 039 webhook path: ONE submission, the moment Jotform announces it — read back from the Jotform API by id, stored and judged by the phase 2 functions, then filed by `processFiling` under the `lesson_signoff_file` job lock, polling up to 45 s for a late PDF before leaving it to the hourly pass | [`src/sync/lesson-signoff-webhook.ts`](../src/sync/lesson-signoff-webhook.ts) |
+| Lesson sign-off, task 040 report sheet: one "Lesson sign-offs" Google Sheet in the root folder (found by its `lessonSignoffReport` tag, or created), one tab per lesson month ("NOVEMBER 2026", newest first), every lesson with Signed / Unsigned / Not sent, reason, dates, PDF link and form link; current and previous month rewritten every run; `runMonthReport` then sends the month-end email, which never waits on the sheet | [`src/sync/lesson-signoff-sheet.ts`](../src/sync/lesson-signoff-sheet.ts) |
 | Linking a person to their GoHighLevel contact (phone first, email second, names never)                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | [`src/ghl/matcher.ts`](../src/ghl/matcher.ts)                               |
 | The class schedule (schedule/class/list → session + session_staff, keyed on class **and** date)                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | [`src/sync/sessions.ts`](../src/sync/sessions.ts)                           |
 | Who booked and who turned up (login/attendance/list → attendance, per occurrence)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | [`src/sync/attendance.ts`](../src/sync/attendance.ts)                       |
@@ -177,7 +178,9 @@ with an error inside — `responseCode` decides.
 
 | Question                                                                                                                                                                                             | File                                            |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| The only Google boundary: refresh-token → access-token exchange (cached until a minute before expiry), list files by a Drive `q` query, create a folder, move + rename + tag a file in **one** PATCH | [`src/google/drive.ts`](../src/google/drive.ts) |
+| Google Drive: list files by a Drive `q` query (each with Google's own `webViewLink`), create a folder, create an EMPTY Google Sheet in a folder (task 040), move + rename + tag a file in **one** PATCH | [`src/google/drive.ts`](../src/google/drive.ts) |
+| The one HTTP boundary to Google: refresh-token → access-token exchange (cached until a minute before expiry) and every API request; Drive and Sheets share one instance, so a run fetches one token | [`src/google/auth.ts`](../src/google/auth.ts) |
+| Google Sheets (task 040): read a spreadsheet's link and tabs, add a tab (first), rename one, and rewrite a whole tab in **one** batchUpdate - clear filter and every cell, write each cell as a `stringValue` (a name starting "=" stays text) with its format and link, freeze rows, set column widths, **fit every row to its content** (after the widths: a wrapped course code's height depends on them), set the filter, add rows past 1,000 if needed | [`src/google/sheets.ts`](../src/google/sheets.ts) |
 
 Acts as the studio's Google **user** (OAuth refresh token), not a service account:
 a service account has no storage quota, so it could not create the merged PDFs
@@ -520,7 +523,6 @@ handler  lessonId → lesson_signoff.id (not a uuid / no row → unknown-lesson)
 lesson_signoff_remind
 seed     sent lessons with a step due (+3 d, +7 d, 09:00 three days before month
          end, studio time; steps < 2 d apart dropped)        → one queue item each
-         + the month-end unsigned list, from 09:00 the day before month end, once
 handler  still sent? a submission for it unchecked? → wait 15 min
          email SIGNOFF_TO the SAME link again → reminder_count = steps now due
 ```
@@ -555,7 +557,40 @@ never signs a lesson, so its PDF stays in the drop folder, where the month-end l
 `skipped` until all seven
 `GOOGLE_*` settings are set, on top of phase 1's.
 
-Task 039 adds a **push path in front of those two passes**, so a signature is filed
+Task 040 adds `lesson_signoff_report`, the monthly report. It starts after the four
+other sign-off passes (`after`), so it shows what this run emailed, signed, reminded
+and filed:
+
+```
+lesson_signoff_report   (no queue items - the seed does it all)
+sheet    "Lesson sign-offs" in GOOGLE_DRIVE_ROOT_FOLDER_ID, found by its tag or created
+         for this month and last month (late signatures): one tab "NOVEMBER 2026",
+           made if missing (newest first), rewritten from lesson_signoff in ONE
+           batchUpdate:
+           rows 1-3  title, counts (lessons / signed / unsigned / not sent),
+                     "updated <time>, rewritten hourly"
+           row 5     header: bold white on blue, frozen with rows 1-4, filter buttons
+           then      one row per lesson: date, time, student, teacher, course code,
+                     FI, Status (green Signed / amber Unsigned / red Not sent),
+                     reason, emailed, reminders, signed, "Open PDF" (one Drive
+                     listing per 20 FI folders), "Open form" (unsigned only)
+           below     "Submissions that did not sign a lesson", outside the filter
+           finally   every row fitted to its content, so a two-line course code
+                     is never clipped and a row left tall last run shrinks back
+email    from 09:00 the day before month end, once per month (lesson_signoff_report):
+           sheet written → counts + the month tab's link
+           no sheet (unset, or it failed this run) → the full text list, as before
+         a sheet failure is thrown AFTER the email, so the run shows failed but the
+         month-end list never waits on Google
+```
+
+The sheet is rewritten from the database every run: the database is the source of
+truth, and an edit made in the sheet is overwritten. Every value is a string value
+and every link a link format, never a formula. Column widths are fixed. Needs
+the Drive settings plus `GOOGLE_SHEETS_API_HOST` and the Sheets API enabled in the
+Google Cloud project; without them only the email runs.
+
+Task 039 adds a **push path in front of the check and filing passes**, so a signature is filed
 within about a minute instead of at the next hourly run. Jotform's webhook calls
 `api/jotform-webhook.ts` on each submission:
 
