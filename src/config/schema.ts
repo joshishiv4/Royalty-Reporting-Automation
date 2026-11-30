@@ -338,6 +338,13 @@ export const runtimeOptionsSchema = z.object({
   GOOGLE_DRIVE_API_HOST: optionalText.refine((v) => v === undefined || /^[a-z0-9.-]+$/i.test(v), {
     message: 'GOOGLE_DRIVE_API_HOST must be a bare host, no scheme or path',
   }),
+  /**
+   * The Sheets API host (task 040, the monthly sign-off report). Optional: unset,
+   * the month-end email carries the text list instead of a link to the sheet.
+   */
+  GOOGLE_SHEETS_API_HOST: optionalText.refine((v) => v === undefined || /^[a-z0-9.-]+$/i.test(v), {
+    message: 'GOOGLE_SHEETS_API_HOST must be a bare host, no scheme or path',
+  }),
   /** The OAuth client the studio created in Google Cloud. Redacted from logs. */
   GOOGLE_CLIENT_ID: optionalText,
   /** That client's secret. A credential. */
@@ -433,6 +440,8 @@ export interface SignoffDriveConfig {
   readonly refreshToken: string | null;
   readonly inboxFolderId: string | null;
   readonly rootFolderId: string | null;
+  /** Sheets API host (task 040). Unset = no report sheet; the email carries the list. */
+  readonly sheetsApiHost: string | null;
 }
 
 export interface SyncConfig {

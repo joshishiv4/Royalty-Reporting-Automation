@@ -124,6 +124,7 @@ function scrub(message: string, config: AppConfig): string {
     ['[JOTFORM_FORM_HOST]', config.signoff?.formHost ?? ''],
     ['[GOOGLE_OAUTH_HOST]', config.signoff?.drive?.oauthHost ?? ''],
     ['[GOOGLE_DRIVE_API_HOST]', config.signoff?.drive?.apiHost ?? ''],
+    ['[GOOGLE_SHEETS_API_HOST]', config.signoff?.drive?.sheetsApiHost ?? ''],
   ] as const) {
     if (host.length > 0) out = out.split(host).join(label);
   }

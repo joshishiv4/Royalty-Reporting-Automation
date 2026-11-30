@@ -57,7 +57,6 @@ import {
   missingSignoffRemindSettings,
   processReminder,
   remindersDueNow,
-  sendDueMonthReports,
 } from './lesson-signoff-remind.js';
 import {
   FolderResolver,
@@ -66,7 +65,10 @@ import {
   reportMissingPdfs,
   unfiledSignedLessons,
 } from './lesson-signoff-file.js';
+import { GoogleHttp } from '../google/auth.js';
 import { DriveClient } from '../google/drive.js';
+import { SheetsClient } from '../google/sheets.js';
+import { missingSheetSettings, runMonthReport } from './lesson-signoff-sheet.js';
 import { JotformClient } from '../jotform/client.js';
 import { createSmtpClient, type SmtpClient } from '../notify/smtp.js';
 import { writeMembership } from './memberships.js';
@@ -136,8 +138,10 @@ export interface SyncPassDeps {
   smtp?: SmtpClient;
   /** Injected Jotform client for lesson_signoff_check. Tests pass a fake; production builds one. */
   jotform?: Pick<JotformClient, 'listSubmissions'>;
-  /** Injected Drive client for lesson_signoff_file. Tests pass a fake; production builds one. */
-  drive?: Pick<DriveClient, 'listFiles' | 'createFolder' | 'moveFile'>;
+  /** Injected Drive client for lesson_signoff_file and _report. Tests pass a fake; production builds one. */
+  drive?: Pick<DriveClient, 'listFiles' | 'createFolder' | 'moveFile' | 'createSpreadsheet'>;
+  /** Injected Sheets client for lesson_signoff_report (task 040). Tests pass a fake. */
+  sheets?: Pick<SheetsClient, 'getSpreadsheet' | 'addTab' | 'renameTab' | 'writeTab'>;
 }
 
 export interface SyncPassSummary {
@@ -1168,7 +1172,8 @@ export function runLessonSignoffCheckPass(
 
 /**
  * Lesson sign-off, phase 2: per-lesson reminders (+3 days, +7 days, 3 days
- * before month end) and the month-end unsigned list, all to SIGNOFF_TO for now.
+ * before month end), to SIGNOFF_TO for now. The month-end list is
+ * lesson_signoff_report's (task 040), which runs after this pass.
  * Needs phase 1's settings AND the Jotform API's: reminding without detection
  * would remind for lessons already signed. See lesson-signoff-remind.ts.
  */
@@ -1196,12 +1201,6 @@ export function runLessonSignoffRemindPass(
         })),
         nowIso(),
       );
-      const reports = await sendDueMonthReports(db, smtp, config.signoff, kBusiness, nowMs);
-      if (reports.failed.length > 0) {
-        // Thrown so the run is marked failed and visible; nothing was recorded,
-        // so next hour tries the list again.
-        throw new Error(`month-end unsigned list not sent for ${reports.failed.join(', ')}`);
-      }
     },
     makeHandler:
       ({ db, runId, nowIso }) =>
@@ -1223,6 +1222,84 @@ export function runLessonSignoffRemindPass(
           failure: internalFailure(runId, `sign-off reminder not sent: ${result.detail}`),
         };
       },
+  });
+}
+
+/**
+ * Lesson sign-off, task 040: the monthly report. Rewrites this month's and last
+ * month's tab of the "Lesson sign-offs" Google Sheet, then sends any due
+ * month-end email - short, with the tab's link (see lesson-signoff-sheet.ts).
+ *
+ * The SHEET IS OPTIONAL; the email is not. Needs only the reminder pass's
+ * settings to run. Without the Google settings (or GOOGLE_SHEETS_API_HOST) there
+ * is no sheet and the email carries the full text list, as before task 040. A
+ * sheet that fails to update does not stop the email: it goes out with the list,
+ * and the run is then marked failed so the sheet failure is seen.
+ *
+ * Starts after the other sign-off passes (`after` in FULL_SYNC_WAVES), so the
+ * sheet shows what this run emailed, signed and filed. No queue items: the seed
+ * does it all, as the month-end list always did.
+ */
+export function runLessonSignoffReportPass(
+  config: AppConfig,
+  deps: SyncPassDeps = {},
+): Promise<SyncPassSummary> {
+  const missing = missingSignoffRemindSettings(config);
+  if (missing.length > 0) {
+    return Promise.resolve(notConfigured('lesson sign-off month report', missing));
+  }
+  const smtp = deps.smtp ?? createSmtpClient(config.smtp);
+  const d = config.signoff.drive;
+  const sheetOn = missingSheetSettings(config).length === 0;
+  const google = (): {
+    drive: NonNullable<SyncPassDeps['drive']>;
+    sheets: NonNullable<SyncPassDeps['sheets']>;
+  } => {
+    // One GoogleHttp for both, so the run asks Google for one access token.
+    const http = new GoogleHttp(
+      {
+        oauthHost: d.oauthHost ?? '',
+        clientId: d.clientId ?? '',
+        clientSecret: d.clientSecret ?? '',
+        refreshToken: d.refreshToken ?? '',
+      },
+      { timeoutMs: config.runtime.httpTimeoutMs },
+    );
+    return {
+      drive:
+        deps.drive ??
+        new DriveClient(
+          {
+            oauthHost: d.oauthHost ?? '',
+            apiHost: d.apiHost ?? '',
+            clientId: d.clientId ?? '',
+            clientSecret: d.clientSecret ?? '',
+            refreshToken: d.refreshToken ?? '',
+          },
+          { http },
+        ),
+      sheets: deps.sheets ?? new SheetsClient({ apiHost: d.sheetsApiHost ?? '' }, http),
+    };
+  };
+  return runPass(config, deps, {
+    jobName: 'lesson_signoff_report',
+    workType: 'lesson_signoff_report',
+    seed: async ({ db, kBusiness, nowIso }) => {
+      const reports = await runMonthReport(
+        { db, smtp, signoff: config.signoff, kBusiness, google: sheetOn ? google : null },
+        Date.parse(nowIso()),
+      );
+      if (reports.failed.length > 0) {
+        // Thrown so the run is marked failed and visible; nothing was recorded,
+        // so next hour tries the list again.
+        throw new Error(`month-end unsigned list not sent for ${reports.failed.join(', ')}`);
+      }
+      if (reports.sheetError !== null) {
+        // After the emails, so a broken sheet never holds back the month-end list.
+        throw new Error(`sign-off report sheet not updated: ${reports.sheetError}`);
+      }
+    },
+    makeHandler: () => () => Promise.resolve({ kind: 'done' }),
   });
 }
 
@@ -2529,6 +2606,8 @@ const FULL_SYNC_ORDER: ReadonlyArray<{
   { job: 'lesson_signoff_remind', run: runLessonSignoffRemindPass },
   // phase 3: file the signed lessons' PDFs - after the check that signs them.
   { job: 'lesson_signoff_file', run: runLessonSignoffFilePass },
+  // task 040: the month report sheet and email - last, so it shows all of the above.
+  { job: 'lesson_signoff_report', run: runLessonSignoffReportPass },
 ];
 
 /**
@@ -2640,6 +2719,19 @@ export const FULL_SYNC_WAVES: ReadonlyArray<ReadonlyArray<WaveEntry>> = [
       job: 'lesson_signoff_file',
       run: runLessonSignoffFilePass,
       after: ['lesson_signoff_check'],
+    },
+    // Task 040. The report sheet shows what this run emailed, signed, reminded
+    // and filed, so it waits for all four; the month-end email it sends then
+    // links to a tab that is already current.
+    {
+      job: 'lesson_signoff_report',
+      run: runLessonSignoffReportPass,
+      after: [
+        'lesson_signoff_sync',
+        'lesson_signoff_check',
+        'lesson_signoff_remind',
+        'lesson_signoff_file',
+      ],
     },
   ],
 ];
