@@ -1,7 +1,7 @@
 # Status and plan
 
 Last updated **30 Nov 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 30 Nov update covers the sign-off class list and report sheet entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+than none, because it is believed. (The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -990,6 +990,26 @@ works on the Free plan.
   JSON alike).
 - The webhook files only after the hourly `lesson_signoff_file` pass has run once on that
   database (it creates the lock's row). On this database it has.
+
+### WellnessLiving webhook, stage 1 (listen) — code complete, not deployed (task 041, 30 Nov 2026)
+
+New Vercel route `api/wellnessliving-webhook.ts` and `src/http/wl-webhook.ts`. WL posts to
+the student portal's root (the URL it holds, unchanged); the portal's `proxy.ts` relays the
+raw bytes and headers here (portal repo, its own PR). The route checks
+`base64(HMAC-SHA256(WL_WEBHOOK_KEY, raw body))` against `X-Signature-256` in constant time,
+answers 401 on any mismatch or an unset key (so WL retries for up to 3 days), otherwise
+200 at once and one `wl_webhook_received` log line: topic, ours/other business, version,
+field names, id values. **No database writes and nothing sent** — stage 1 only listens.
+
+**Verified:** all 1,104 tests pass, 16 of them new (prettier, eslint, tsc and vitest run
+separately; `npm run verify` dies on this machine's full C: drive). 10 mutations each
+turned the suite red: hex digest, HMAC over a re-serialised body, any signature accepted,
+an empty key opening the route, the key not trimmed, `k_business` logged, every field value
+logged, a bad signature answered 200, the key not redacted, the answer waiting for the work.
+
+**Not yet:** `WL_WEBHOOK_KEY` set on Vercel; a real delivery seen. Then mark one SDC
+appointment and one class attended and read the log — that answers whether appointments
+fire (4,412 of 4,423 sessions here), the topic, and the ids, and decides stage 2.
 
 ### Lesson sign-off report as a Google Sheet — code complete, not deployed (task 040, 30 Nov 2026)
 

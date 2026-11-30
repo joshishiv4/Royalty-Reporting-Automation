@@ -243,6 +243,30 @@ file one. The key is still redacted from every line the route itself logs.
 lock, whose row the hourly pass creates on its first run. Until that has run once, the
 webhook signs but leaves the filing to the hourly pass.
 
+#### WellnessLiving webhook (task 041, stage 1: listen and log only)
+
+WellnessLiving posts to the URL it holds, the student portal's root. The portal's
+`proxy.ts` relays that POST, raw and unchanged, to `/api/wellnessliving-webhook` here, which
+checks the signature and writes one log line. **Nothing is written to the database and
+nothing is sent** — stage 1 only learns what the webhook carries.
+
+| Variable                | Where                       | Kind          | Owner / source                                                                                        |
+| ----------------------- | --------------------------- | ------------- | ----------------------------------------------------------------------------------------------------- |
+| `WL_WEBHOOK_KEY`        | **this** Vercel project     | credential    | **WellnessLiving's** `webhook_key`, issued with the V2 subscription. Not ours to generate. Unset = 401 |
+| `WL_WEBHOOK_RELAY_URL`  | the **portal's** Vercel project | configuration | `https://<this Vercel app>/api/wellnessliving-webhook`. Unset = the portal answers WL 503            |
+
+**Setting the key:** Vercel → this project → Settings → Environment Variables → add
+`WL_WEBHOOK_KEY` for Production, pasting the key with **no trailing space or newline**
+(WL's own guide names that as the cause of "everything fails"; the route trims it anyway)
+→ redeploy. It is not needed in GitHub Actions: only Vercel runs this route. It goes in no
+file, log line or chat.
+
+**Checking it:** mark a lesson attended in WellnessLiving, then Vercel → this project →
+Logs → filter `wl_webhook_received`. One line per delivery with `topic`, `business`
+(`ours` / `other` / `unknown` — the id itself is never logged), `version`, the body's field
+names and its id values. A `401` on `/api/wellnessliving-webhook` instead means the key is
+wrong or missing; WL keeps retrying those for up to 3 days, so fixing the key recovers them.
+
 ## 2. Where they live
 
 | Environment       | Storage                                     | How the app reads it                   |
@@ -500,6 +524,20 @@ by the hourly passes instead, so nothing is lost.
 3. Jotform → the form → Settings → Integrations → Webhooks → remove the old URL, add it again
    with `?key=<new value>`.
 4. Verify: submit a test lesson; Vercel's log shows a `jotform_webhook` line, not a 401.
+
+### 4j. `WL_WEBHOOK_KEY`
+
+Read by `api/wellnessliving-webhook.ts` only (task 041), from Vercel's environment.
+Redacted from every line the route logs. **WellnessLiving issues it**, so a rotation starts
+with them: ask WL Support for a new `webhook_key` on the V2 subscription. Between WL
+switching and Vercel being updated every delivery gets a 401 — that is safe, because WL
+retries non-2xx for up to 3 days and the hourly sync covers the lessons regardless.
+
+1. Ask WL Support to issue a new key for the subscription.
+2. Vercel → this project → Settings → Environment Variables → `WL_WEBHOOK_KEY` → the new
+   value, no trailing newline → redeploy.
+3. Verify: mark a lesson attended; Vercel's log shows `wl_webhook_received`, and
+   `/api/wellnessliving-webhook` answers 200, not 401.
 
 ## 5. If a credential leaks
 

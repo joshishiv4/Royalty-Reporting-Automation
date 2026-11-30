@@ -7,6 +7,7 @@ copies will disagree.
 
 | Question | Doc |
 |---|---|
+| **Where did the last session stop, and what is next?** | [docs/HANDOVER.md](docs/HANDOVER.md) |
 | How do I run it? | [README.md](README.md) |
 | Where is X defined? | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Why is the schema like this? | [docs/DATA-MODEL.md](docs/DATA-MODEL.md) |

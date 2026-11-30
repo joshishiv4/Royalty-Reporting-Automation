@@ -1,0 +1,237 @@
+import { createHmac } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { makeWlWebhookRoute, type WlWebhookRouteDeps } from '../api/wellnessliving-webhook.js';
+import type { AppConfig } from '../src/config/schema.js';
+import { summariseWlDelivery, wlSignatureMatches } from '../src/http/wl-webhook.js';
+
+/**
+ * WellnessLiving's webhook, stage 1 of task 041: the signature check against the
+ * RAW body, the status codes WellnessLiving's retries depend on, and a log line
+ * that says what arrived without leaking the key, the business id or personal data.
+ */
+
+const KEY = 'wl-webhook-key-0123456789abcdef';
+const BUSINESS = '424242';
+const CLIENT_SECRET = 'wl-client-secret-0123456789';
+const URL_ = 'https://app.example.test/api/wellnessliving-webhook';
+
+const CONFIG = {
+  wl: { kBusiness: BUSINESS, clientId: 'wl-client-id-000', clientSecret: CLIENT_SECRET },
+  runtime: { logLevel: 'info' },
+  supabase: {},
+  signoff: { drive: {} },
+} as unknown as AppConfig;
+
+/** A V2-shaped body, written by hand: NOT JSON.stringify's spacing or escaping. */
+const RAW =
+  '{"meta_data":{"version":"2","topic":"schedule.visit"},' +
+  '"data":{"k_visit":"0012345","uid":"0067890","k_business":"424242",' +
+  '"text_name":"Pat Example","url":"https:\\/\\/x.example.test\\/a"}}';
+
+const sign = (body: string | Uint8Array, key = KEY) =>
+  createHmac('sha256', key).update(body).digest('base64');
+
+function delivery(body: string, headers: Record<string, string> = {}): Request {
+  return new Request(URL_, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'user-agent': 'Wellnessliving.Webhook',
+      'x-topic': 'schedule.visit',
+      'x-business_id': BUSINESS,
+      'x-generated_at': '2026-11-30T10:00:00Z',
+      'x-signature-256': sign(body),
+      ...headers,
+    },
+    body,
+  });
+}
+
+function route(over: Partial<WlWebhookRouteDeps> = {}) {
+  const started: Array<Promise<unknown>> = [];
+  const logged: string[] = [];
+  const deps: WlWebhookRouteDeps = {
+    waitUntil: (p) => {
+      started.push(p);
+    },
+    loadConfig: () => Promise.resolve(CONFIG),
+    write: (line) => logged.push(line),
+    ...over,
+  };
+  return { POST: makeWlWebhookRoute(deps), started, logged };
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe('wlSignatureMatches - base64 HMAC-SHA256 over the raw bytes', () => {
+  const bytes = new TextEncoder().encode(RAW);
+
+  it('accepts the signature WellnessLiving would send', () => {
+    expect(wlSignatureMatches(bytes, sign(RAW), KEY)).toBe(true);
+  });
+
+  it('refuses a wrong key, a missing header and an unset key', () => {
+    expect(wlSignatureMatches(bytes, sign(RAW, 'another-key-0000000000'), KEY)).toBe(false);
+    expect(wlSignatureMatches(bytes, null, KEY)).toBe(false);
+    expect(wlSignatureMatches(bytes, '', KEY)).toBe(false);
+    expect(wlSignatureMatches(bytes, sign(RAW, ''), '')).toBe(false);
+    expect(wlSignatureMatches(bytes, sign(RAW), undefined)).toBe(false);
+  });
+
+  // WL's guide: "Treating the signature as hex instead of base64".
+  it('refuses the right HMAC written in hex', () => {
+    const hex = createHmac('sha256', KEY).update(RAW).digest('hex');
+    expect(wlSignatureMatches(bytes, hex, KEY)).toBe(false);
+  });
+
+  // WL's guide: "Everything fails - trailing whitespace/newline in the stored key".
+  it('tolerates a stored key pasted with a trailing newline', () => {
+    expect(wlSignatureMatches(bytes, sign(RAW), `${KEY}\n`)).toBe(true);
+  });
+
+  it('refuses a body changed by one byte', () => {
+    const changed = new TextEncoder().encode(RAW.replace('0012345', '0012346'));
+    expect(wlSignatureMatches(changed, sign(RAW), KEY)).toBe(false);
+  });
+});
+
+describe('/api/wellnessliving-webhook - the door', () => {
+  // WL times out after 5 s. The answer must not wait for the work: here the work
+  // is held until after the answer has been read.
+  it('a valid signature: 200 at once, and the log line is written after the answer', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    let release: (c: AppConfig) => void = () => undefined;
+    const held = new Promise<AppConfig>((resolve) => {
+      release = resolve;
+    });
+    const r = route({ loadConfig: () => held });
+    const res = await r.POST(delivery(RAW));
+    expect(res.status).toBe(200);
+    expect(r.started).toHaveLength(1);
+    expect(r.logged).toEqual([]);
+    release(CONFIG);
+    await Promise.all(r.started);
+    expect(r.logged).toHaveLength(1);
+  });
+
+  // The acceptance criterion in task 041: the RAW bytes are what is checked. The
+  // same content, parsed and serialised again, has a different key order and
+  // `/` where WL sent `\/` - and must NOT pass with the signature of the raw
+  // body... while the raw body itself, exactly as sent, does.
+  it('verifies the raw bytes, not a parsed-and-reserialised body', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const reserialised = JSON.stringify(JSON.parse(RAW) as unknown);
+    expect(reserialised).not.toBe(RAW);
+    const r = route();
+    expect((await r.POST(delivery(RAW))).status).toBe(200);
+    expect((await r.POST(delivery(reserialised, { 'x-signature-256': sign(RAW) }))).status).toBe(
+      401,
+    );
+  });
+
+  it('a wrong or missing signature: 401 and nothing logged or started', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = route();
+    expect(
+      (await r.POST(delivery(RAW, { 'x-signature-256': sign(RAW, 'nope-0000000000') }))).status,
+    ).toBe(401);
+    const bare = delivery(RAW);
+    const noSig = new Request(bare, { headers: new Headers(bare.headers) });
+    noSig.headers.delete('x-signature-256');
+    expect((await r.POST(noSig)).status).toBe(401);
+    expect(r.started).toEqual([]);
+    expect(r.logged).toEqual([]);
+  });
+
+  // An unset key LOCKS the route: 401, so WellnessLiving keeps retrying for 3
+  // days instead of being told the event was delivered.
+  it('refuses everything while WL_WEBHOOK_KEY is unset', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', '');
+    const r = route();
+    expect((await r.POST(delivery(RAW, { 'x-signature-256': sign(RAW, '') }))).status).toBe(401);
+    expect((await r.POST(delivery(RAW))).status).toBe(401);
+    expect(r.started).toEqual([]);
+  });
+
+  it('logs topic, version, field names and ids - and no names, key or business id', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = route();
+    await r.POST(delivery(RAW));
+    await Promise.all(r.started);
+    const line = r.logged[0] ?? '';
+    expect(JSON.parse(line)).toMatchObject({
+      msg: 'wl_webhook_received',
+      stage: 'listen-only',
+      topic: 'schedule.visit',
+      business: 'ours',
+      version: '2',
+      json: true,
+      ids: { 'data.k_visit': '0012345', 'data.uid': '0067890' },
+    });
+    expect((JSON.parse(line) as { fields: string[] }).fields).toContain('data.text_name');
+    expect(line).not.toContain('Pat Example');
+    expect(line).not.toContain(KEY);
+    expect(line).not.toContain(BUSINESS);
+    expect(line).not.toContain(sign(RAW));
+  });
+
+  // Defence in depth: should the key ever arrive INSIDE an id field, the
+  // logger's redaction still removes it.
+  it('redacts the key even when a delivery carries it in an id field', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const body = `{"meta_data":{"version":"2"},"k_visit":"${KEY}"}`;
+    const r = route();
+    expect((await r.POST(delivery(body))).status).toBe(200);
+    await Promise.all(r.started);
+    expect(r.logged[0]).not.toContain(KEY);
+  });
+
+  it('still logs when config cannot be read, with the business unknown', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = route({ loadConfig: () => Promise.reject(new Error('no config')) });
+    expect((await r.POST(delivery(RAW))).status).toBe(200);
+    await Promise.all(r.started);
+    expect(JSON.parse(r.logged[0] ?? '{}')).toMatchObject({
+      configRead: false,
+      business: 'unknown',
+      topic: 'schedule.visit',
+    });
+  });
+
+  it('a delivery for another business is acknowledged and logged as other', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = route();
+    expect((await r.POST(delivery(RAW, { 'x-business_id': '999' }))).status).toBe(200);
+    await Promise.all(r.started);
+    expect(JSON.parse(r.logged[0] ?? '{}')).toMatchObject({ business: 'other' });
+  });
+});
+
+describe('summariseWlDelivery', () => {
+  const headers = (h: Record<string, string>) => new Headers(h);
+
+  it('a signed body that is not JSON is reported as such, not thrown', () => {
+    const s = summariseWlDelivery(headers({}), new TextEncoder().encode('not json'), BUSINESS);
+    expect(s).toMatchObject({ json: false, fields: [], ids: {}, version: null, bytes: 8 });
+  });
+
+  it('prints an odd header value as a placeholder, not verbatim', () => {
+    const s = summariseWlDelivery(
+      headers({ 'x-topic': 'a b <script>' }),
+      new TextEncoder().encode('{}'),
+      BUSINESS,
+    );
+    expect(s.topic).toBe('[unprintable]');
+  });
+
+  it('never logs k_business, wherever it appears', () => {
+    const s = summariseWlDelivery(
+      headers({}),
+      new TextEncoder().encode('{"a":{"k_business":"424242","k_location":"7"}}'),
+      BUSINESS,
+    );
+    expect(s.ids).toEqual({ 'a.k_location': '7' });
+  });
+});
