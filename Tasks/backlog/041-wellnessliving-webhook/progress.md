@@ -15,6 +15,13 @@
 
 ## Last step
 
+**30 Nov evening:** live in production (royalty #51/#52, portal #26/#27). Hand-signed
+test through the portal: 200, logged. About 30 real deliveries 17:44–17:51 IST: all
+401, cause unseen. `features/HRRAFEBAV-174-V2` adds a `wl_webhook_rejected` line with a
+diagnosis. Next: deploy it, read the next refusal's `wouldMatch`.
+
+Earlier:
+
 Stage 1 (listen) built in both repos, not deployed: this service's route on
 `features/HRRAFEBAV-174`, the portal relay on its own branch. Next: set
 `WL_WEBHOOK_KEY` (this Vercel project) and `WL_WEBHOOK_RELAY_URL` (the portal's),
@@ -89,4 +96,18 @@ None for stage 1. Stage 2 waits on stage 1's answer: do `Schedule` events fire f
   504 in 4.16 s; a visitor's `GET /` still answered 307 → `/login`; a POST to `/`
   with another User-Agent and the WL User-Agent on `/login` both took the old path.
   The portal has no test framework, so this run is its verification.
+- Deployed to production (both `main`). Probed: unsigned POST to the route 401, the
+  same through the portal 401 (relay works, `WL_WEBHOOK_RELAY_URL` set), `GET /` 307 →
+  `/login`. The user's hand-signed test at 17:52 IST: 200 and `wl_webhook_received`
+  (`manual.test`), wrong signature 401. So the key on Vercel is right.
+- Found in the portal log: ~30 relayed deliveries 17:44–17:51 IST, every one 401. Not
+  ours. Most likely WL's retries of the days answered 405. The route did not log a
+  refusal, so "key not in effect yet" could not be told from "WL signs differently".
+- Added `diagnoseWlRejection` + `wl_webhook_rejected` (branch
+  `features/HRRAFEBAV-174-V2`): reason (no-key / no-signature / mismatch), the
+  signature header's length and character class, and whether V1 (no `meta_data`),
+  V1 PHP-encoded (`\/`, `\uXXXX`), hex, base64- or hex-decoded key, or a trimmed body
+  would have matched. Booleans only. Still 401. 10 new tests; 11 mutations caught.
+  Dropped a redaction of the presented signature: nothing writes it, so no test could
+  prove it mattered.
 

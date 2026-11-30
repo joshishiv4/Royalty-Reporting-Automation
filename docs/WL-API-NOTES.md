@@ -748,6 +748,14 @@ retry), `User-Agent: Wellnessliving.Webhook`; 5 s timeout; `429` retried after a
 delay, other non-2xx with backoff **for up to 3 days**. Task 041 stage 1 logs what really
 arrives; record the topic, the ids and whether appointments fire here once seen.
 
+**Measured 30 Nov 2026, first minutes live:** about 30 POSTs with WL's User-Agent were
+relayed between 17:44 and 17:51 IST and **every one failed the signature check (401)**,
+while a request signed exactly as the guide says, with the key on Vercel, passed at 17:52.
+Unexplained: no rejection log existed then. Candidates: the key not yet in effect on that
+deployment, a V1 subscription, or WL encoding the key or digest differently.
+`wl_webhook_rejected` now records which of these would have matched; write the answer
+here when the next refused delivery is seen.
+
 **A sync gap, found and not yet explained.** For uid `34064623`, October 2026:
 WL's Attendance History shows 12 attended appointments, this database held 11.
 The missing visit (`k_visit 793205237`, 17 Oct 13:00 local, "Live Performance
