@@ -12,9 +12,22 @@ For what the system IS, read [ARCHITECTURE.md](ARCHITECTURE.md) and
 
 ## 1. The one thing to do next
 
-**Task 041, stage 1 — listen to WellnessLiving's webhook.**
+**Task 041, stage 1 — listen to WellnessLiving's webhook: BUILT, not yet deployed.**
 [`Tasks/backlog/041-wellnessliving-webhook/`](../Tasks/backlog/041-wellnessliving-webhook/)
-has the full plan; the user has approved the approach but **not yet the code**.
+has the full plan and progress. Updated 30 Nov 2026 (later the same day):
+
+- This service: `api/wellnessliving-webhook.ts` + `src/http/wl-webhook.ts`, committed
+  on `features/HRRAFEBAV-174`, not pushed.
+- Portal: the relay in `proxy.ts` + `app/lib/wl-webhook-relay.ts`, committed on its
+  own `features/HRRAFEBAV-174` (branched from the portal's `origin/dev`), not pushed.
+  Proved locally with `next dev` against an echo server: identical body bytes,
+  WL's headers intact (`X-Business_Id` included), no cookies forwarded, 202/401
+  passed back, 504 after 4 s, a visitor's `GET /` unchanged. The portal has no test
+  framework, so that run is its only verification.
+- **Next:** the user sets `WL_WEBHOOK_KEY` (this Vercel project) and
+  `WL_WEBHOOK_RELAY_URL` (the portal's Vercel project) — RUNBOOK "WellnessLiving
+  webhook"; push, PR and deploy both; then mark one appointment and one class
+  attended and read `wl_webhook_received` in Vercel's log.
 
 WellnessLiving has activated a **V2 webhook subscription** and sent the
 `webhook_key`. Their own validation guide is saved at
@@ -55,9 +68,9 @@ hourly sync covers those lessons.
 Checked 30 Nov 2026:
 
 - `main` and `dev` carry everything through **PR #49**, task 040 included.
-- These handover and task 041 files were written on `features/HRRAFEBAV-174`. Check
-  `git log` to see whether they have since been committed and merged. When
-  checked, that branch was 3 commits behind `origin/dev`.
+- These handover and task 041 files are committed on `features/HRRAFEBAV-174`, with
+  `origin/dev` merged in (30 Nov). Check `git log` for whether it has been pushed
+  and merged since.
 
 **Live on `main`:** lesson sign-off email, signature detection and Drive filing; the
 Jotform webhook (task 039, measured 26 Nov: filed 2 seconds after signing); all
@@ -79,9 +92,11 @@ that `lesson_signoff_report` is `ok` in the log.
 2. **Vercel environment variables.** The webhook routes run on Vercel, so Vercel
    needs the sign-off settings too. `JOTFORM_WEBHOOK_KEY` is there; check the rest.
 3. **WellnessLiving**: the open questions above, appointments first.
-4. **The WellnessLiving webhook key** is held by the user and is in no file. When
-   task 041 starts it goes into Vercel's environment as `WL_WEBHOOK_KEY` (and the
-   GitHub secrets). Never in the repo, a log line or a chat.
+4. **The WellnessLiving webhook key** is held by the user and is in no file. It
+   goes into this project's Vercel environment as `WL_WEBHOOK_KEY` (Production, no
+   trailing newline, then redeploy). Not needed as a GitHub secret: only Vercel runs
+   the route. Never in the repo, a log line or a chat. The portal's Vercel project
+   needs `WL_WEBHOOK_RELAY_URL` (not a secret).
 
 ---
 

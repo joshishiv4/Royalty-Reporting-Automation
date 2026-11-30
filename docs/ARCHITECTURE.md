@@ -215,6 +215,7 @@ themselves. `tests/sync-pass.test.ts` fails if the default comes back.
 | Vercel HISTORICAL class-schedule route — monthly-chunk backfill and the monthly re-read cadence | [`api/wellness-sync-historical.ts`](../api/wellness-sync-historical.ts) |
 | Vercel ALERT SWEEP route — standing conditions, on its own cron so it cannot share the sync's fate | [`api/alerts.ts`](../api/alerts.ts) |
 | Vercel JOTFORM WEBHOOK route (task 039) — `?key=` in constant time, `submissionID` from Jotform's multipart body, answers at once and checks + files under `waitUntil`; a Web-standard `POST(request)` handler because Vercel's (req, res) helpers do not parse multipart | [`api/jotform-webhook.ts`](../api/jotform-webhook.ts) |
+| Vercel WELLNESSLIVING WEBHOOK route (task 041, **stage 1: listen and log only**, no database writes) — reached through the portal's relay; HMAC-SHA256 of the RAW body against `X-Signature-256` with `WL_WEBHOOK_KEY`, 401 on any mismatch so WL retries, 200 at once and one redacted `wl_webhook_received` log line under `waitUntil` | [`api/wellnessliving-webhook.ts`](../api/wellnessliving-webhook.ts) |
 | Reading and setting the visit sync's date window — GET what the next window will be and why, POST a ONE-SHOT manual `{start,end}`, DELETE to clear | [`api/sync-window.ts`](../api/sync-window.ts) |
 
 The CLI and the routes are thin: both resolve config, build a client, and call the
@@ -276,6 +277,7 @@ behaviour of doing nothing unless asked.
 | Supabase reachability and key acceptance                    | [`src/supabase/health.ts`](../src/supabase/health.ts) |
 | Supabase writes/reads (PostgREST over fetch)                | [`src/supabase/client.ts`](../src/supabase/client.ts) |
 | Constant-time bearer check for routes, and `secretMatches` for a key that arrives outside a header (the Jotform webhook) | [`src/http/bearer.ts`](../src/http/bearer.ts)         |
+| WellnessLiving's V2 webhook signature (`base64(HMAC-SHA256(key, raw bytes))`, constant time, base64 not hex) and the log-safe summary of a delivery: topic, field names, id values — never names, the key or the business id | [`src/http/wl-webhook.ts`](../src/http/wl-webhook.ts) |
 | Reading a JSON body whatever shape the platform hands it in | [`src/http/body.ts`](../src/http/body.ts)             |
 | Route request/response shapes                               | [`src/http/types.ts`](../src/http/types.ts)           |
 | Provider selection                                          | [`src/secrets/index.ts`](../src/secrets/index.ts)     |
@@ -611,6 +613,28 @@ than 45 s, or the lock being busy all cost at most an hour. The webhook files un
 the **same job lock** as the hourly filing pass, held for one attempt at a time and
 never across the wait, so the two cannot both create a new `<FI> - <MONTH>` folder or
 move one PDF twice. Two webhooks are serialised the same way.
+
+Task 041 adds **WellnessLiving's own webhook**. Stage 1 only **listens**: it changes
+nothing and sends nothing, and exists to learn from real deliveries what the body carries
+before any matching is written against a guess. The URL WellnessLiving holds is the student
+portal's root, so the portal relays:
+
+```
+POST https://<portal>/   User-Agent: Wellnessliving.Webhook   (WL, 5 s timeout)
+portal proxy.ts  matches POST + "/" + that User-Agent, before any session work;
+                 forwards the RAW bytes and WL's headers to WL_WEBHOOK_RELAY_URL;
+                 returns OUR status code (no answer in ~4 s → 504)
+POST /api/wellnessliving-webhook
+route    raw bytes → base64(HMAC-SHA256(WL_WEBHOOK_KEY)) == X-Signature-256 ?
+           no / key unset → 401 (WL retries with backoff for up to 3 days)
+           yes            → 200 AT ONCE; under waitUntil, one log line:
+                            wl_webhook_received {topic, business: ours|other|unknown,
+                            version, fields, ids}
+```
+
+The status code is the contract: WL stops retrying on any 2xx, so only a verified delivery
+is answered 200, and the portal must hand back what this route said. Stage 2 (act on a
+`Schedule` event) is not built; see task 041's "Traps for stage 2".
 
 ## What a sync run costs
 
