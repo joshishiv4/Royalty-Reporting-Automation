@@ -237,6 +237,19 @@ describe('writeTabRequests - what Google is asked to do to a tab', () => {
     });
   });
 
+  // A wrapped course code needs two lines in a 300px column and three in a
+  // narrower one, so the fit must be measured AFTER the widths are set.
+  it('fits every row to its content, after the column widths', () => {
+    const rs = requests();
+    expect(rs.find((r) => r.autoResizeDimensions)?.autoResizeDimensions).toEqual({
+      dimensions: { sheetId: 7, dimension: 'ROWS', startIndex: 0, endIndex: 4 },
+    });
+    const ks = kinds(rs);
+    expect(ks.indexOf('autoResizeDimensions')).toBeGreaterThan(
+      ks.lastIndexOf('updateDimensionProperties'),
+    );
+  });
+
   it('no table, no filter', () => {
     expect(kinds(requests(TAB, { ...LAYOUT, filter: null }))).not.toContain('setBasicFilter');
   });

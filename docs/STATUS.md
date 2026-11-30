@@ -999,8 +999,9 @@ Sheet in the root folder, laid out as a report (asked for by the user, 30 Nov): 
 month's counts and the update time; a frozen, styled header with filter buttons; one row per
 lesson with the Status cell coloured (green Signed, amber Unsigned, red Not sent), reason,
 emailed, reminders, signed, an "Open PDF" link and, for unsigned lessons, an "Open form"
-link; submissions that did not sign a lesson in their own section below. Each tab is
-rewritten in ONE Sheets batchUpdate, so it is never seen half-written.
+link; submissions that did not sign a lesson in their own section below. Every row is
+fitted to its content after the column widths are set, so a two-line course code is never
+clipped. Each tab is rewritten in ONE Sheets batchUpdate, so it is never seen half-written.
 The sync creates the sheet and finds it again by an appProperties tag; no new id setting,
 no migration. The month-end email moved here from `lesson_signoff_remind`: with the sheet it
 is short (counts + the tab's link); without it, or when the sheet fails, it is the full list
@@ -1015,8 +1016,9 @@ run; the Drive client's own tests pass unchanged. New setting `GOOGLE_SHEETS_API
 and the months kept current; 29 mutations each turned them red - among them a value sent as
 a formula, the old cells or filter not cleared, a link or colour dropped, no rows added past
 1,000, widths not set, the status not coloured, a raw address instead of "Open PDF", the
-header not frozen, the filter running over the submissions, a second token per run, a new
-spreadsheet every run, a sheet failure stopping the email, last month not kept current.
+header not frozen, the filter running over the submissions, rows never fitted or fitted
+before the widths, a second token per run, a new spreadsheet every run, a sheet failure
+stopping the email, last month not kept current.
 `npm run verify` green.
 **Not covered by a test:** that the pass throws on a sheet failure after the email
 (`runLessonSignoffReportPass` in `pass.ts`; `runMonthReport` itself is tested).

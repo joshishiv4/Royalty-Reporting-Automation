@@ -135,6 +135,16 @@ export function writeTabRequests(tab: SheetTab, layout: TabLayout): unknown[] {
       },
     });
   });
+  // EVERY ROW FITTED TO ITS CONTENT, and only AFTER the widths above: a wrapped
+  // course code needs two lines in a 300px column and three in a narrower one, so
+  // a height measured before the widths were set would be the wrong height. This
+  // also pulls back a row left tall by a longer value last run, and one a reader
+  // dragged taller by hand.
+  requests.push({
+    autoResizeDimensions: {
+      dimensions: { sheetId, dimension: 'ROWS', startIndex: 0, endIndex: layout.rows.length },
+    },
+  });
   if (layout.filter !== null) {
     requests.push({
       setBasicFilter: {

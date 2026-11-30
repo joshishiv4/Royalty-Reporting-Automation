@@ -180,7 +180,7 @@ with an error inside — `responseCode` decides.
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | Google Drive: list files by a Drive `q` query (each with Google's own `webViewLink`), create a folder, create an EMPTY Google Sheet in a folder (task 040), move + rename + tag a file in **one** PATCH | [`src/google/drive.ts`](../src/google/drive.ts) |
 | The one HTTP boundary to Google: refresh-token → access-token exchange (cached until a minute before expiry) and every API request; Drive and Sheets share one instance, so a run fetches one token | [`src/google/auth.ts`](../src/google/auth.ts) |
-| Google Sheets (task 040): read a spreadsheet's link and tabs, add a tab (first), rename one, and rewrite a whole tab in **one** batchUpdate - clear filter and every cell, write each cell as a `stringValue` (a name starting "=" stays text) with its format and link, freeze rows, set column widths, set the filter, add rows past 1,000 if needed | [`src/google/sheets.ts`](../src/google/sheets.ts) |
+| Google Sheets (task 040): read a spreadsheet's link and tabs, add a tab (first), rename one, and rewrite a whole tab in **one** batchUpdate - clear filter and every cell, write each cell as a `stringValue` (a name starting "=" stays text) with its format and link, freeze rows, set column widths, **fit every row to its content** (after the widths: a wrapped course code's height depends on them), set the filter, add rows past 1,000 if needed | [`src/google/sheets.ts`](../src/google/sheets.ts) |
 
 Acts as the studio's Google **user** (OAuth refresh token), not a service account:
 a service account has no storage quota, so it could not create the merged PDFs
@@ -575,6 +575,8 @@ sheet    "Lesson sign-offs" in GOOGLE_DRIVE_ROOT_FOLDER_ID, found by its tag or 
                      reason, emailed, reminders, signed, "Open PDF" (one Drive
                      listing per 20 FI folders), "Open form" (unsigned only)
            below     "Submissions that did not sign a lesson", outside the filter
+           finally   every row fitted to its content, so a two-line course code
+                     is never clipped and a row left tall last run shrinks back
 email    from 09:00 the day before month end, once per month (lesson_signoff_report):
            sheet written → counts + the month tab's link
            no sheet (unset, or it failed this run) → the full text list, as before

@@ -54,3 +54,10 @@ Step 1 needs the user (Google Cloud console and a GitHub secret).
   filtered table. The whole tab is written in ONE batchUpdate (clear filter and cells,
   write cells with formats, freeze, widths, filter, extra rows past 1,000), replacing
   the earlier values write + clear. 15 more mutations red.
+- Row heights: `writeTabRequests` now ends with an `autoResizeDimensions` over the
+  written rows, placed AFTER the column widths because a wrapped cell's height depends
+  on them. This also pulls back a row left tall by a longer value last run, or dragged
+  taller by a reader. 3 more mutations red (never fitted, fitted before the widths,
+  only the first row fitted).
+- The sample workbook in `resources/` carries a computed height per row, because Excel
+  does not fit rows in a file written programmatically the way Google Sheets does.
