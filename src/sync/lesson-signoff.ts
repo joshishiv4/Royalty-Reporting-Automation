@@ -21,8 +21,10 @@ import type { SupabaseClient } from '../supabase/client.js';
  *
  * WHICH LESSONS. Attended only (`id_visit = 3`), on or after SIGNOFF_START_DATE
  * (local lesson date), and only classes whose WL title starts with one of
- * SIGNOFF_CLASSES. Measured 25 Nov 2026 on SDC lessons since 1 Aug: 1,685 of
- * 1,809 match; Media / Podcasting / A Joyful Noise / DJ Private do not.
+ * SIGNOFF_CLASSES: the seven families on the studio's reimbursement price sheet
+ * (Music, DJ, Music Production, Media, Podcasting and Video Production For
+ * Everyone, and A Joyful Noise). Private and Group Institutional classes - DJ
+ * Private most of all, which shares a first word with DJ For Everyone - do not.
  *
  * NEVER TWICE. lesson_signoff is unique on k_visit, a sent or signed row is
  * never touched again, and the email is sent only from status 'pending'. If the
