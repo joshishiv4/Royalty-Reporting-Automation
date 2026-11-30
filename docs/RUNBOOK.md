@@ -93,17 +93,17 @@ until **all** of `SIGNOFF_TO`, `SIGNOFF_START_DATE`, `JOTFORM_FORM_HOST`, `JOTFO
 `SMTP_HOST` are set; until then its summary is `skipped` and names the missing ones. It sends
 through the SMTP settings above.
 
-| Variable             | Kind       | Rotatable | Owner / source                                                                                                                                                                               |
-| -------------------- | ---------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SIGNOFF_TO`         | coordinate | no        | the one address every sign-off link is emailed to (the studio admin, for now)                                                                                                                |
-| `SIGNOFF_START_DATE` | coordinate | no        | `YYYY-MM-DD`, local lesson date; earlier lessons never get a sign-off. 2026-11-24 at go-live                                                                                                 |
-| `SIGNOFF_CLASSES`    | coordinate | no        | comma list; default `Music For Everyone,DJ For Everyone,Music Production For Everyone` (agreed 25 Nov 2026)                                                                                  |
-| `SIGNOFF_GROUP`      | coordinate | no        | the WL client group that needs sign-offs; default `SDC Clients`                                                                                                                              |
-| `JOTFORM_FORM_HOST`  | coordinate | no        | `form.jotform.com`; a HIPAA or EU Jotform account serves forms from a different host                                                                                                         |
-| `JOTFORM_FORM_ID`    | coordinate | no        | the number in the master form's URL                                                                                                                                                          |
-| `JOTFORM_API_KEY`    | credential | yes       | Jotform → Settings → API. Phase 2 reads submissions with it (read-only use; a Read Access key is enough). Redacted from logs. Without it, signature detection and reminders report `skipped` |
-| `JOTFORM_API_HOST`   | coordinate | no        | `api.jotform.com`; `eu-api.jotform.com` / `hipaa-api.jotform.com` for accounts on those servers                                                                                              |
-| `SIGNOFF_TIMEZONE`   | coordinate | no        | the studio's IANA timezone for month-end reminders; default `America/New_York` (empty means the default)                                                                                     |
+| Variable             | Kind       | Rotatable | Owner / source                                                                                                                                                                                |
+| -------------------- | ---------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SIGNOFF_TO`         | coordinate | no        | the one address every sign-off link is emailed to (the studio admin, for now)                                                                                                                 |
+| `SIGNOFF_START_DATE` | coordinate | no        | `YYYY-MM-DD`, local lesson date; earlier lessons never get a sign-off. 2026-11-24 at go-live                                                                                                  |
+| `SIGNOFF_CLASSES`    | coordinate | no        | comma list; default: the seven families on the reimbursement price sheet - Music, DJ, Music Production, Media, Podcasting and Video Production For Everyone, and A Joyful Noise (30 Nov 2026) |
+| `SIGNOFF_GROUP`      | coordinate | no        | the WL client group that needs sign-offs; default `SDC Clients`                                                                                                                               |
+| `JOTFORM_FORM_HOST`  | coordinate | no        | `form.jotform.com`; a HIPAA or EU Jotform account serves forms from a different host                                                                                                          |
+| `JOTFORM_FORM_ID`    | coordinate | no        | the number in the master form's URL                                                                                                                                                           |
+| `JOTFORM_API_KEY`    | credential | yes       | Jotform → Settings → API. Phase 2 reads submissions with it (read-only use; a Read Access key is enough). Redacted from logs. Without it, signature detection and reminders report `skipped`  |
+| `JOTFORM_API_HOST`   | coordinate | no        | `api.jotform.com`; `eu-api.jotform.com` / `hipaa-api.jotform.com` for accounts on those servers                                                                                               |
+| `SIGNOFF_TIMEZONE`   | coordinate | no        | the studio's IANA timezone for month-end reminders; default `America/New_York` (empty means the default)                                                                                      |
 
 **The master form's field unique names are code, not config**: `student`, `date`,
 `teacherName`, `courseCode`, `fi`, and a **hidden** `lessonId` (`JOTFORM_FIELDS` in
@@ -1108,8 +1108,9 @@ running it again will not help.
    It rewrites the table and all its indexes under an **exclusive lock** — every
    read and write of `sync_queue` waits until it finishes. A pass that starts
    meanwhile will time out, not corrupt anything: the queue is the cursor.
+
 4. **Apply `0074`** if it is not already (the check prints `none - 0074 not
-   applied` when it is missing). It sets autovacuum on this table to start at
+applied` when it is missing). It sets autovacuum on this table to start at
    `2000 + 0.02 × rows` dead rows instead of the stock `50 + 0.2 × rows`, so the
    bloat does not build back. It takes no blocking lock and can run at any time.
 5. **Run the check again**, then once more a day later. Total size should have

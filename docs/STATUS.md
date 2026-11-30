@@ -1,7 +1,7 @@
 # Status and plan
 
-Last updated **27 Nov 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 27 Nov update covers the two `sync_queue`
+Last updated **30 Nov 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 30 Nov update covers the sign-off class list entry under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -990,6 +990,25 @@ works on the Free plan.
   JSON alike).
 - The webhook files only after the hourly `lesson_signoff_file` pass has run once on that
   database (it creates the lock's row). On this database it has.
+
+### Lesson sign-off classes widened to the reimbursement price sheet — code complete (30 Nov 2026)
+
+The studio's "Reimbursement Billing Prices 2025" sheet lists seven class families. Only
+three got sign-off forms (Music, DJ and Music Production For Everyone, agreed 25 Nov).
+The default `SIGNOFF_CLASSES` now has all seven: Media, Podcasting and Video Production
+For Everyone and A Joyful Noise were added at the user's request. No `SIGNOFF_CLASSES`
+secret is set in GitHub, so the default is what runs. Private and Group Institutional
+classes stay out.
+
+**Effect:** measured 30 Nov against dev, the next run emails 5 more lessons (attended
+since `SIGNOFF_START_DATE`, 24 Nov), 12 in all.
+
+**Verified:** sign-off tests updated (the four families included, `Video Production for
+Everyone` matching its lower-case "for", Private and Group classes excluded); dropping a
+family from the default turns them red.
+
+**Not done:** not deployed. The studio has not confirmed that these four families need a
+signed form for reimbursement; the user asked for them to be added.
 
 ### Lesson sign-off emails in the same run as the attendance — code complete (26 Nov 2026)
 

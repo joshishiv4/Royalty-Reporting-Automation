@@ -1369,9 +1369,12 @@ record. The link is rebuilt from config when needed.
 **Course Code** is the WL class title upper-cased with each `" | "` as `" - "` —
 `MUSIC FOR EVERYONE - LIVE PERFORMANCE INSTRUCTION - 60 MINUTES`, exactly the
 studio's signed sample. **Which classes** is the part before the first `" | "`,
-matched against `SIGNOFF_CLASSES` (Music, DJ and Music Production For Everyone,
-agreed 25 Nov 2026 — 1,685 of 1,809 SDC lessons since 1 Aug; Live Performance
-Instruction and In-Home are variants of those and match).
+matched against `SIGNOFF_CLASSES`: every family on the studio's "Reimbursement Billing
+Prices 2025" sheet. Music, DJ and Music Production For Everyone were agreed 25 Nov 2026
+(1,685 of 1,809 SDC lessons since 1 Aug); Media, Podcasting and Video Production For
+Everyone and A Joyful Noise were added 30 Nov 2026, when the sheet showed them
+reimbursable too. Live Performance Instruction and In-Home are variants and match.
+Private and Group Institutional classes are not on the sheet and do not.
 
 ### Phase 2: signatures and reminders (0071)
 

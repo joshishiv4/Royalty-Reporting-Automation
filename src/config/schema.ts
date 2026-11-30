@@ -268,15 +268,24 @@ export const runtimeOptionsSchema = z.object({
    * Comma-separated class names. A lesson qualifies when the first part of its
    * WL title (before the first " | ") is one of these, ignoring case - so
    * "Music For Everyone | In-Home | 45 Minutes" and the Live Performance
-   * Instruction variants match "Music For Everyone". Agreed with the studio
-   * 25 Nov 2026; Media, Podcasting, A Joyful Noise and DJ Private are excluded.
+   * Instruction variants match "Music For Everyone".
+   *
+   * The default is every family on the studio's "Reimbursement Billing Prices
+   * 2025" sheet (checked 30 Nov 2026): the three agreed on 25 Nov, plus Media,
+   * Podcasting, A Joyful Noise and Video Production, added 30 Nov because they
+   * are reimbursable too. DJ Private, Music Private and the other Private and
+   * Group Institutional classes are not on the sheet and stay out.
    *
    * EMPTY MEANS THE DEFAULT, not "no classes". The GitHub workflow passes an
    * unset secret as "" - read literally, that would switch sign-offs off
    * without a word.
    */
   SIGNOFF_CLASSES: optionalText.transform((v) =>
-    (v ?? 'Music For Everyone,DJ For Everyone,Music Production For Everyone')
+    (
+      v ??
+      'Music For Everyone,DJ For Everyone,Music Production For Everyone,' +
+        'Media For Everyone,Podcasting For Everyone,A Joyful Noise,Video Production For Everyone'
+    )
       .split(',')
       .map((s) => s.trim())
       .filter((s) => s.length > 0),
