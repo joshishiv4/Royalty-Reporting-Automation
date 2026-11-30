@@ -338,7 +338,8 @@ describe('diagnoseWlRejection - which alternative scheme would have matched', ()
   });
 
   it('a key meant to be hex-decoded is recognised', () => {
-    const hexKey = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    // Built at runtime: a hex literal here looks like an API key to gitleaks.
+    const hexKey = Buffer.from('fake-hex-key-for-tests').toString('hex');
     const sig = createHmac('sha256', Buffer.from(hexKey, 'hex')).update(RAW).digest('base64');
     expect(diagnoseWlRejection(bytes, sig, hexKey).wouldMatch).toMatchObject({
       keyHexDecoded: true,
