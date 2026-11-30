@@ -4,7 +4,7 @@ import type { AppConfig } from '../src/config/schema.js';
 import {
   diagnoseWlRejection,
   summariseWlDelivery,
-  wlSignatureMatches,
+  wlSignatureScheme,
 } from '../src/http/wl-webhook.js';
 import { createLogger } from '../src/logging/logger.js';
 import { credentialValues } from '../src/logging/redact.js';
@@ -96,7 +96,8 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
       );
     };
 
-    if (!wlSignatureMatches(rawBody, presented, key)) {
+    const scheme = wlSignatureScheme(rawBody, presented, key);
+    if (scheme === null) {
       // A REFUSAL IS LOGGED TOO (30 Nov 2026). ~30 deliveries were refused right
       // after deploy and the log said nothing, so "wrong key" could not be told
       // apart from "WL signs differently". The diagnosis carries booleans and
@@ -108,7 +109,10 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
       return json(401, { error: 'unauthorized' });
     }
 
-    logLater('info', 'wl_webhook_received', {});
+    // WHICH scheme matched (30 Nov 2026): WL's real signatures do not follow its
+    // guide, so several candidates are accepted. This field says which one WL
+    // uses, and then the list in wlSignatureScheme is narrowed to it.
+    logLater('info', 'wl_webhook_received', { scheme });
     return json(200, { ok: true });
   };
 }

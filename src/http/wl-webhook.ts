@@ -20,14 +20,86 @@ export function wlSignatureMatches(
   presented: string | null,
   key: string | undefined,
 ): boolean {
+  return wlSignatureScheme(rawBody, presented, key) !== null;
+}
+
+/**
+ * Which signing scheme a delivery's signature matched, or null for none.
+ *
+ * THE GUIDE IS NOT WHAT WL SENDS (measured 30 Nov 2026). Every real delivery was
+ * refused, and the logged diagnosis said the header is 88 base64 characters. The
+ * guide's scheme makes 44 (32 bytes). 88 is 64 bytes, which two things produce:
+ *
+ * - `sha256-hex-text`: base64 of the HEX TEXT of an HMAC-SHA256. PHP's
+ *   `base64_encode(hash_hmac('sha256', $body, $key))`, the guide's own line with
+ *   its `true` (raw output) left off. WL runs on PHP; this is the prime suspect.
+ * - `sha512`: base64 of a raw HMAC-SHA512.
+ *
+ * Which body is signed is also unknown: the deliveries seen carry
+ * `meta_data.version "1"`, and V1 signed the body WITHOUT `meta_data`.
+ *
+ * So the documented scheme is tried first, then each 64-byte candidate over the
+ * whole body and the V1 bodies. Accepting any of them is safe: every one is an
+ * HMAC under OUR key, which nobody without it can produce. The route logs which
+ * one matched; once that is known, narrow this list to it.
+ */
+export type WlSignatureScheme =
+  | 'sha256/whole'
+  | `${'sha256-hex-text' | 'sha512'}/${'whole' | 'without-meta' | 'without-meta-php'}`;
+
+export function wlSignatureScheme(
+  rawBody: Uint8Array,
+  presented: string | null,
+  key: string | undefined,
+): WlSignatureScheme | null {
   // Trailing whitespace on the stored key is the "everything fails" row of WL's
   // troubleshooting table; an env var pasted with a newline is the usual way in.
   const secret = key?.trim();
-  if (secret === undefined || secret.length === 0) return false;
-  const expected = createHmac('sha256', secret).update(rawBody).digest('base64');
+  if (secret === undefined || secret.length === 0) return null;
+  const sig = presented?.trim();
   // secretMatches is the constant-time compare the guide asks for, and refuses
   // an empty or missing header.
-  return secretMatches(presented?.trim(), expected);
+  const documented = createHmac('sha256', secret).update(rawBody).digest('base64');
+  if (secretMatches(sig, documented)) return 'sha256/whole';
+  // The candidates all make 88 characters; anything else cannot be one of them,
+  // so a wrong 44-character signature costs no more than before.
+  if (sig?.length !== 88) return null;
+
+  const { withoutMeta, withoutMetaPhp } = v1Bodies(rawBody);
+  const bodies = [
+    ['whole', rawBody],
+    ['without-meta', withoutMeta],
+    ['without-meta-php', withoutMetaPhp],
+  ] as const;
+  for (const [name, body] of bodies) {
+    if (body === null) continue;
+    const hexText = createHmac('sha256', secret).update(body).digest('hex');
+    if (secretMatches(sig, Buffer.from(hexText).toString('base64'))) {
+      return `sha256-hex-text/${name}`;
+    }
+    if (secretMatches(sig, createHmac('sha512', secret).update(body).digest('base64'))) {
+      return `sha512/${name}`;
+    }
+  }
+  return null;
+}
+
+/** The body as V1 signed it (no `meta_data`), plain and as PHP writes JSON. */
+function v1Bodies(rawBody: Uint8Array): {
+  withoutMeta: string | null;
+  withoutMetaPhp: string | null;
+} {
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(rawBody));
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const rest: Record<string, unknown> = { ...(parsed as Record<string, unknown>) };
+      delete rest.meta_data;
+      return { withoutMeta: JSON.stringify(rest), withoutMetaPhp: phpJson(rest) };
+    }
+  } catch {
+    // Not JSON: there is no V1 body to rebuild.
+  }
+  return { withoutMeta: null, withoutMetaPhp: null };
 }
 
 /**
@@ -50,6 +122,13 @@ export interface WlRejectionDiagnosis {
     readonly length: number;
     /** The character class of the header, not its value. */
     readonly shape: 'base64' | 'hex' | 'other' | 'none';
+    /**
+     * What a base64 header decodes to, judged WITHOUT the key: its byte length
+     * (32 = SHA-256, 64 = SHA-512 or hex text), and whether those bytes are
+     * themselves hex text, which settles `sha256-hex-text` on sight. Null when
+     * the header is not base64.
+     */
+    readonly decoded: { readonly bytes: number; readonly isHexText: boolean } | null;
   };
   /** Each true = that variant of the scheme would have matched. Null when no key. */
   readonly wouldMatch: {
@@ -95,10 +174,19 @@ export function diagnoseWlRejection(
   key: string | undefined,
 ): WlRejectionDiagnosis {
   const sig = presented?.trim() ?? '';
+  const shape = sig.length === 0 ? ('none' as const) : signatureShape(sig);
+  const decodedBytes = shape === 'base64' ? Buffer.from(sig, 'base64') : null;
   const signature = {
     present: sig.length > 0,
     length: sig.length,
-    shape: sig.length === 0 ? ('none' as const) : signatureShape(sig),
+    shape,
+    decoded:
+      decodedBytes === null
+        ? null
+        : {
+            bytes: decodedBytes.length,
+            isHexText: /^[0-9a-f]+$/i.test(decodedBytes.toString('latin1')),
+          },
   };
   const secret = key?.trim() ?? '';
   if (secret.length === 0) return { reason: 'no-key', signature, wouldMatch: null };
@@ -109,17 +197,7 @@ export function diagnoseWlRejection(
   const matches = (k: string | Buffer, message: string | Uint8Array) =>
     secretMatches(sig, hmac(k, message).digest('base64'));
 
-  let withoutMeta: unknown = undefined;
-  try {
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(rawBody));
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const rest: Record<string, unknown> = { ...(parsed as Record<string, unknown>) };
-      delete rest.meta_data;
-      withoutMeta = rest;
-    }
-  } catch {
-    withoutMeta = undefined;
-  }
+  const { withoutMeta, withoutMetaPhp } = v1Bodies(rawBody);
 
   const b64Key = /^[A-Za-z0-9+/]+={0,2}$/.test(secret) ? Buffer.from(secret, 'base64') : null;
   const hexKey = /^([0-9a-f]{2})+$/i.test(secret) ? Buffer.from(secret, 'hex') : null;
@@ -129,8 +207,8 @@ export function diagnoseWlRejection(
     reason: 'mismatch',
     signature,
     wouldMatch: {
-      v1WithoutMetaData: withoutMeta !== undefined && matches(secret, JSON.stringify(withoutMeta)),
-      v1WithoutMetaDataPhp: withoutMeta !== undefined && matches(secret, phpJson(withoutMeta)),
+      v1WithoutMetaData: withoutMeta !== null && matches(secret, withoutMeta),
+      v1WithoutMetaDataPhp: withoutMetaPhp !== null && matches(secret, withoutMetaPhp),
       hexDigest: secretMatches(sig.toLowerCase(), hmac(secret, rawBody).digest('hex')),
       keyBase64Decoded: b64Key !== null && b64Key.length > 0 && matches(b64Key, rawBody),
       keyHexDecoded: hexKey !== null && matches(hexKey, rawBody),
