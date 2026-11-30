@@ -264,8 +264,23 @@ file, log line or chat.
 **Checking it:** mark a lesson attended in WellnessLiving, then Vercel → this project →
 Logs → filter `wl_webhook_received`. One line per delivery with `topic`, `business`
 (`ours` / `other` / `unknown` — the id itself is never logged), `version`, the body's field
-names and its id values. A `401` on `/api/wellnessliving-webhook` instead means the key is
-wrong or missing; WL keeps retrying those for up to 3 days, so fixing the key recovers them.
+names and its id values. WL keeps retrying anything answered non-2xx for up to 3 days,
+so fixing a refusal recovers the deliveries it refused.
+
+**A refused delivery** (401) writes a `wl_webhook_rejected` warning. Read it like this:
+
+| Field | Meaning |
+| --- | --- |
+| `reason: "no-key"` | `WL_WEBHOOK_KEY` is not set on this deployment. Set it and redeploy. |
+| `reason: "no-signature"` | No `X-Signature-256` header. Not from WL (check `userAgentIsWl`), or the relay dropped it. |
+| `reason: "mismatch"`, every `wouldMatch` false | The key is wrong (or not WL). Check the value on Vercel; ask WL to confirm it. |
+| `wouldMatch.v1WithoutMetaData` / `v1WithoutMetaDataPhp` true | The subscription signs as **V1**. Ask WL to switch it to V2, or change the check. |
+| `wouldMatch.hexDigest` true | WL sends hex, not base64. Change the check. |
+| `wouldMatch.keyBase64Decoded` / `keyHexDecoded` true | The key must be decoded before use. Change the check. |
+| `wouldMatch.trimmedBody` true | Something between WL and here added whitespace to the body. Look at the relay. |
+
+Nothing in the line is the key or a signature: only booleans, lengths and the header's
+character class (`signature.shape`). The route still answers 401 in every case above.
 
 ## 2. Where they live
 

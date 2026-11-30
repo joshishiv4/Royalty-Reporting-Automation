@@ -1,7 +1,11 @@
 import { waitUntil } from '@vercel/functions';
 import { loadConfig } from '../src/config/index.js';
 import type { AppConfig } from '../src/config/schema.js';
-import { summariseWlDelivery, wlSignatureMatches } from '../src/http/wl-webhook.js';
+import {
+  diagnoseWlRejection,
+  summariseWlDelivery,
+  wlSignatureMatches,
+} from '../src/http/wl-webhook.js';
 import { createLogger } from '../src/logging/logger.js';
 import { credentialValues } from '../src/logging/redact.js';
 
@@ -21,7 +25,9 @@ import { credentialValues } from '../src/logging/redact.js';
  * THE STATUS CODE IS THE CONTRACT. WellnessLiving retries any non-2xx with
  * backoff for up to 3 days, and stops on a 2xx. So: a bad or missing signature,
  * or no key configured, answers 401 and the delivery comes back later; only a
- * verified delivery is answered 200.
+ * verified delivery is answered 200. A refusal is logged as `wl_webhook_rejected`
+ * with a diagnosis (which alternative signing scheme, if any, would have matched)
+ * so a wrong key can be told apart from WL signing differently.
  *
  * WEB-STANDARD HANDLER, NOT (req, res), for the raw body: the signature is over
  * the exact bytes, and a parsed body serialised again would not match. The body
@@ -52,37 +58,57 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
     const key = process.env.WL_WEBHOOK_KEY;
     const rawBody = new Uint8Array(await request.arrayBuffer());
 
-    if (!wlSignatureMatches(rawBody, request.headers.get('x-signature-256'), key)) {
+    const headers = request.headers;
+    const presented = headers.get('x-signature-256');
+
+    /** One line, written after the answer, never costing it. */
+    const logLater = (
+      level: 'info' | 'warn',
+      message: string,
+      fields: Record<string, unknown>,
+    ): void => {
+      deps.waitUntil(
+        (async () => {
+          // Config is wanted only to say whether the delivery is for OUR business,
+          // and for the credential list to redact. A config that cannot be read
+          // must not cost the log line - that line is the whole point of stage 1.
+          let config: AppConfig | null = null;
+          try {
+            config = await deps.loadConfig();
+          } catch {
+            config = null;
+          }
+          const log = createLogger({
+            level: 'info',
+            secrets: [
+              ...(config === null ? [] : credentialValues(config)),
+              ...(key === undefined ? [] : [key, key.trim()]),
+            ],
+            ...(deps.write === undefined ? {} : { write: deps.write }),
+          });
+          log[level](message, {
+            stage: 'listen-only',
+            configRead: config !== null,
+            ...fields,
+            ...summariseWlDelivery(headers, rawBody, config?.wl.kBusiness ?? null),
+          });
+        })(),
+      );
+    };
+
+    if (!wlSignatureMatches(rawBody, presented, key)) {
+      // A REFUSAL IS LOGGED TOO (30 Nov 2026). ~30 deliveries were refused right
+      // after deploy and the log said nothing, so "wrong key" could not be told
+      // apart from "WL signs differently". The diagnosis carries booleans and
+      // lengths only. The answer is still 401, so WL retries.
+      logLater('warn', 'wl_webhook_rejected', {
+        userAgentIsWl: /^wellnessliving\.webhook/i.test(headers.get('user-agent')?.trim() ?? ''),
+        ...diagnoseWlRejection(rawBody, presented, key),
+      });
       return json(401, { error: 'unauthorized' });
     }
 
-    const headers = request.headers;
-    deps.waitUntil(
-      (async () => {
-        // Config is wanted only to say whether the delivery is for OUR business,
-        // and for the credential list to redact. A config that cannot be read
-        // must not cost the log line - that line is the whole point of stage 1.
-        let config: AppConfig | null = null;
-        try {
-          config = await deps.loadConfig();
-        } catch {
-          config = null;
-        }
-        const log = createLogger({
-          level: 'info',
-          secrets: [
-            ...(config === null ? [] : credentialValues(config)),
-            ...(key === undefined ? [] : [key, key.trim()]),
-          ],
-          ...(deps.write === undefined ? {} : { write: deps.write }),
-        });
-        log.info('wl_webhook_received', {
-          stage: 'listen-only',
-          configRead: config !== null,
-          ...summariseWlDelivery(headers, rawBody, config?.wl.kBusiness ?? null),
-        });
-      })(),
-    );
+    logLater('info', 'wl_webhook_received', {});
     return json(200, { ok: true });
   };
 }

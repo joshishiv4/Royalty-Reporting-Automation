@@ -2,7 +2,11 @@ import { createHmac } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeWlWebhookRoute, type WlWebhookRouteDeps } from '../api/wellnessliving-webhook.js';
 import type { AppConfig } from '../src/config/schema.js';
-import { summariseWlDelivery, wlSignatureMatches } from '../src/http/wl-webhook.js';
+import {
+  diagnoseWlRejection,
+  summariseWlDelivery,
+  wlSignatureMatches,
+} from '../src/http/wl-webhook.js';
 
 /**
  * WellnessLiving's webhook, stage 1 of task 041: the signature check against the
@@ -131,7 +135,9 @@ describe('/api/wellnessliving-webhook - the door', () => {
     );
   });
 
-  it('a wrong or missing signature: 401 and nothing logged or started', async () => {
+  // A refusal is still a 401 (WL retries), but it is now LOGGED with its reason,
+  // and never as a "received" line.
+  it('a wrong or missing signature: 401, and a wl_webhook_rejected line with the reason', async () => {
     vi.stubEnv('WL_WEBHOOK_KEY', KEY);
     const r = route();
     expect(
@@ -141,18 +147,49 @@ describe('/api/wellnessliving-webhook - the door', () => {
     const noSig = new Request(bare, { headers: new Headers(bare.headers) });
     noSig.headers.delete('x-signature-256');
     expect((await r.POST(noSig)).status).toBe(401);
-    expect(r.started).toEqual([]);
-    expect(r.logged).toEqual([]);
+    await Promise.all(r.started);
+    const lines = r.logged.map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.map((l) => [l.msg, l.level, l.reason])).toEqual([
+      ['wl_webhook_rejected', 'warn', 'mismatch'],
+      ['wl_webhook_rejected', 'warn', 'no-signature'],
+    ]);
+    expect(lines[0]).toMatchObject({ userAgentIsWl: true, topic: 'schedule.visit' });
   });
 
   // An unset key LOCKS the route: 401, so WellnessLiving keeps retrying for 3
   // days instead of being told the event was delivered.
-  it('refuses everything while WL_WEBHOOK_KEY is unset', async () => {
+  it('refuses everything while WL_WEBHOOK_KEY is unset, and says so in the log', async () => {
     vi.stubEnv('WL_WEBHOOK_KEY', '');
     const r = route();
     expect((await r.POST(delivery(RAW, { 'x-signature-256': sign(RAW, '') }))).status).toBe(401);
     expect((await r.POST(delivery(RAW))).status).toBe(401);
-    expect(r.started).toEqual([]);
+    await Promise.all(r.started);
+    expect(r.logged.map((l) => (JSON.parse(l) as { reason: string }).reason)).toEqual([
+      'no-key',
+      'no-key',
+    ]);
+  });
+
+  // The diagnosis must never put the key or a signature into the log - not the
+  // presented one, not the expected one, not any alternative it tried.
+  it('a rejected line carries no key and no signature', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = route();
+    const wrong = sign(RAW, 'nope-0000000000');
+    await r.POST(delivery(RAW, { 'x-signature-256': wrong }));
+    await Promise.all(r.started);
+    const line = r.logged[0] ?? '';
+    expect(line).toContain('wl_webhook_rejected');
+    for (const s of [
+      KEY,
+      wrong,
+      sign(RAW),
+      createHmac('sha256', KEY).update(RAW).digest('hex'),
+      BUSINESS,
+      'Pat Example',
+    ]) {
+      expect(line).not.toContain(s);
+    }
   });
 
   it('logs topic, version, field names and ids - and no names, key or business id', async () => {
@@ -233,5 +270,99 @@ describe('summariseWlDelivery', () => {
       BUSINESS,
     );
     expect(s.ids).toEqual({ 'a.k_location': '7' });
+  });
+});
+
+describe('diagnoseWlRejection - which alternative scheme would have matched', () => {
+  const bytes = new TextEncoder().encode(RAW);
+  const parsed = JSON.parse(RAW) as Record<string, unknown>;
+  const rest = { ...parsed };
+  delete rest.meta_data;
+  const v1 = JSON.stringify(rest);
+  const v1Php = v1.replace(/\//g, '\\/');
+
+  const none = {
+    v1WithoutMetaData: false,
+    v1WithoutMetaDataPhp: false,
+    hexDigest: false,
+    keyBase64Decoded: false,
+    keyHexDecoded: false,
+    trimmedBody: false,
+  };
+
+  it('a plain wrong key: mismatch, and no alternative matches', () => {
+    const d = diagnoseWlRejection(bytes, sign(RAW, 'nope-0000000000'), KEY);
+    expect(d).toEqual({
+      reason: 'mismatch',
+      signature: { present: true, length: 44, shape: 'base64' },
+      wouldMatch: none,
+    });
+  });
+
+  it('a V1 signature (body without meta_data) is recognised', () => {
+    expect(diagnoseWlRejection(bytes, sign(v1), KEY).wouldMatch).toEqual({
+      ...none,
+      v1WithoutMetaData: true,
+    });
+  });
+
+  it("a V1 signature written PHP's way (slashes escaped) is recognised", () => {
+    expect(v1Php).not.toBe(v1);
+    expect(diagnoseWlRejection(bytes, sign(v1Php), KEY).wouldMatch).toEqual({
+      ...none,
+      v1WithoutMetaDataPhp: true,
+    });
+  });
+
+  // PHP's json_encode writes é as é by default; JSON.stringify writes é.
+  it('a PHP-style V1 signature over non-ASCII text is recognised', () => {
+    const body = '{"meta_data":{"version":"2"},"text_note":"café"}';
+    const php = '{"text_note":"caf\\u00e9"}';
+    const d = diagnoseWlRejection(new TextEncoder().encode(body), sign(php), KEY);
+    expect(d.wouldMatch).toEqual({ ...none, v1WithoutMetaDataPhp: true });
+  });
+
+  it('a hex digest is recognised, and its shape reported as hex', () => {
+    const hex = createHmac('sha256', KEY).update(RAW).digest('hex');
+    const d = diagnoseWlRejection(bytes, hex, KEY);
+    expect(d.signature).toEqual({ present: true, length: 64, shape: 'hex' });
+    expect(d.wouldMatch).toEqual({ ...none, hexDigest: true });
+  });
+
+  it('a key meant to be base64-decoded is recognised', () => {
+    const b64Key = Buffer.from('raw-key-bytes-0123456789').toString('base64');
+    const sig = createHmac('sha256', Buffer.from(b64Key, 'base64')).update(RAW).digest('base64');
+    expect(diagnoseWlRejection(bytes, sig, b64Key).wouldMatch).toMatchObject({
+      keyBase64Decoded: true,
+    });
+  });
+
+  it('a key meant to be hex-decoded is recognised', () => {
+    // Built at runtime: a hex literal here looks like an API key to gitleaks.
+    const hexKey = Buffer.from('fake-hex-key-for-tests').toString('hex');
+    const sig = createHmac('sha256', Buffer.from(hexKey, 'hex')).update(RAW).digest('base64');
+    expect(diagnoseWlRejection(bytes, sig, hexKey).wouldMatch).toMatchObject({
+      keyHexDecoded: true,
+    });
+  });
+
+  it('a body that gained whitespace on the way is recognised', () => {
+    const padded = new TextEncoder().encode(`${RAW}\n`);
+    expect(diagnoseWlRejection(padded, sign(RAW), KEY).wouldMatch).toEqual({
+      ...none,
+      trimmedBody: true,
+    });
+  });
+
+  it('no key and no signature are reasons of their own, with nothing tried', () => {
+    expect(diagnoseWlRejection(bytes, sign(RAW), '')).toMatchObject({
+      reason: 'no-key',
+      wouldMatch: null,
+    });
+    expect(diagnoseWlRejection(bytes, null, KEY)).toEqual({
+      reason: 'no-signature',
+      signature: { present: false, length: 0, shape: 'none' },
+      wouldMatch: null,
+    });
   });
 });

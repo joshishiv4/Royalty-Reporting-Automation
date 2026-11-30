@@ -991,7 +991,18 @@ works on the Free plan.
 - The webhook files only after the hourly `lesson_signoff_file` pass has run once on that
   database (it creates the lock's row). On this database it has.
 
-### WellnessLiving webhook, stage 1 (listen) — code complete, not deployed (task 041, 30 Nov 2026)
+### WellnessLiving webhook, stage 1 (listen) — LIVE on production, real deliveries refused (task 041, 30 Nov 2026)
+
+**Deployed 30 Nov 2026** (royalty #51/#52, portal #26/#27). A manually signed test through
+`www.spindjevents.com/` passed end to end (17:52 IST: portal relayed, route answered 200,
+`wl_webhook_received` logged), and a wrong signature got 401. **But about 30 deliveries
+relayed between 17:44 and 17:51 IST were all refused 401**, almost certainly WL's own
+retries, and the route logged nothing for a refusal. Follow-up (this entry's second
+change): refusals now log `wl_webhook_rejected` with a diagnosis — which likely
+alternative signing scheme (V1, PHP-encoded V1, hex, decoded key, trimmed body) would
+have matched, as booleans. 11 more mutations each turned the suite red; 1,114 tests.
+**Still open:** the next refused delivery's `wouldMatch` decides whether the key or the
+scheme is wrong.
 
 New Vercel route `api/wellnessliving-webhook.ts` and `src/http/wl-webhook.ts`. WL posts to
 the student portal's root (the URL it holds, unchanged); the portal's `proxy.ts` relays the
@@ -1007,7 +1018,7 @@ turned the suite red: hex digest, HMAC over a re-serialised body, any signature 
 an empty key opening the route, the key not trimmed, `k_business` logged, every field value
 logged, a bad signature answered 200, the key not redacted, the answer waiting for the work.
 
-**Not yet:** `WL_WEBHOOK_KEY` set on Vercel; a real delivery seen. Then mark one SDC
+**Not yet:** a real delivery accepted. Then mark one SDC
 appointment and one class attended and read the log — that answers whether appointments
 fire (4,412 of 4,423 sessions here), the topic, and the ids, and decides stage 2.
 
