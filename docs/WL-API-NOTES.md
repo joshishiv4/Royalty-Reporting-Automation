@@ -738,6 +738,16 @@ Unconfirmed: whether appointments are covered, and whether statuses the system
 sets automatically fire at all — so a poll stays as the backstop. Not used yet:
 phase 1 of the sign-off reads the hourly sync instead.
 
+**The V2 subscription, as WL documents it** (their "Validating Webhooks (V2)", received
+30 Nov 2026 with the key; copy in `Tasks/backlog/041-wellnessliving-webhook/resources/`).
+**From the document, not yet measured:** `X-Signature-256` is
+`base64(HMAC-SHA256(webhook_key, raw body))` over the **whole** body including
+`meta_data` (V1 left it out), base64 not hex; other headers `X-Topic` (only example
+`client.create`), `X-Business_Id`, `X-Generated_At`, `X-Sent_At` (unsigned, changes per
+retry), `User-Agent: Wellnessliving.Webhook`; 5 s timeout; `429` retried after a short
+delay, other non-2xx with backoff **for up to 3 days**. Task 041 stage 1 logs what really
+arrives; record the topic, the ids and whether appointments fire here once seen.
+
 **A sync gap, found and not yet explained.** For uid `34064623`, October 2026:
 WL's Attendance History shows 12 attended appointments, this database held 11.
 The missing visit (`k_visit 793205237`, 17 Oct 13:00 local, "Live Performance
