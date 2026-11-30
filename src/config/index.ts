@@ -88,6 +88,7 @@ export async function loadConfig(input: LoadConfigInput = {}): Promise<AppConfig
     SIGNOFF_TIMEZONE: processEnv.SIGNOFF_TIMEZONE,
     GOOGLE_OAUTH_HOST: processEnv.GOOGLE_OAUTH_HOST,
     GOOGLE_DRIVE_API_HOST: processEnv.GOOGLE_DRIVE_API_HOST,
+    GOOGLE_SHEETS_API_HOST: processEnv.GOOGLE_SHEETS_API_HOST,
     GOOGLE_CLIENT_ID: processEnv.GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET: processEnv.GOOGLE_CLIENT_SECRET,
     GOOGLE_REFRESH_TOKEN: processEnv.GOOGLE_REFRESH_TOKEN,
@@ -161,6 +162,7 @@ export async function loadConfig(input: LoadConfigInput = {}): Promise<AppConfig
         refreshToken: runtime.data.GOOGLE_REFRESH_TOKEN ?? null,
         inboxFolderId: runtime.data.GOOGLE_DRIVE_INBOX_FOLDER_ID ?? null,
         rootFolderId: runtime.data.GOOGLE_DRIVE_ROOT_FOLDER_ID ?? null,
+        sheetsApiHost: runtime.data.GOOGLE_SHEETS_API_HOST ?? null,
       }),
     }),
   });

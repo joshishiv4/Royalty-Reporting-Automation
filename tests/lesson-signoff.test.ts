@@ -44,6 +44,7 @@ const SIGNOFF: SignoffConfig = {
     refreshToken: null,
     inboxFolderId: null,
     rootFolderId: null,
+    sheetsApiHost: null,
   },
 };
 
@@ -184,6 +185,7 @@ describe('missingSignoffSettings', () => {
         refreshToken: null,
         inboxFolderId: null,
         rootFolderId: null,
+        sheetsApiHost: null,
       },
     };
     expect(missingSignoffSettings({ signoff: none, smtp: { host: null } as never })).toEqual([

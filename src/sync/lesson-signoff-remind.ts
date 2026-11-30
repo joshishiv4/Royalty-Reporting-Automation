@@ -143,13 +143,27 @@ export function reportMonthsDue(nowWall: number, startDate: string): string[] {
 }
 
 /** `2026-11-01` -> `2026-12-01`. */
-function nextMonthKey(key: string): string {
+export function nextMonthKey(key: string): string {
   const [y, m] = key.split('-').map(Number) as [number, number];
   return m === 12 ? monthKey(y + 1, 1) : monthKey(y, m + 1);
 }
 
+/**
+ * The months the report sheet keeps current (task 040): the studio's current month
+ * and the one before it, which still changes while late signatures arrive. Oldest
+ * first. Never a month before SIGNOFF_START_DATE's.
+ */
+export function sheetMonths(nowWall: number, startDate: string): string[] {
+  const d = new Date(nowWall);
+  const year = d.getUTCFullYear();
+  const month = d.getUTCMonth() + 1;
+  const previous = month === 1 ? monthKey(year - 1, 12) : monthKey(year, month - 1);
+  const first = `${startDate.slice(0, 7)}-01`;
+  return [previous, monthKey(year, month)].filter((m) => m >= first);
+}
+
 /** `2026-11-01` -> "November 2026". */
-function monthLabel(key: string): string {
+export function monthLabel(key: string): string {
   const [y, m] = key.split('-').map(Number) as [number, number];
   return new Intl.DateTimeFormat('en-US', {
     timeZone: 'UTC',
@@ -162,7 +176,7 @@ function monthLabel(key: string): string {
 // Reminders, one lesson at a time
 // ---------------------------------------------------------------------------
 
-interface ReminderRow {
+export interface ReminderRow {
   readonly id: string;
   readonly k_visit: string;
   readonly status: 'pending' | 'sent' | 'skipped' | 'signed';
@@ -205,7 +219,7 @@ export type ReminderResult =
   | { readonly kind: 'send-failed'; readonly detail: string };
 
 /** The form fields of a sent lesson, or null if any is missing. */
-function fieldsOf(row: ReminderRow): SignoffFields | null {
+export function fieldsOf(row: ReminderRow): SignoffFields | null {
   const lessonDate = formatLessonDate(row.dtl_start_local);
   if (
     row.student_name === null ||
@@ -284,22 +298,97 @@ export async function processReminder(
 // The month-end list
 // ---------------------------------------------------------------------------
 
-const SKIP_TEXT: Readonly<Record<string, string>> = {
+export const SKIP_TEXT: Readonly<Record<string, string>> = {
   'no-fi': 'no FI group in WellnessLiving',
   'multiple-fi': 'two FI groups in WellnessLiving',
   'missing-detail': 'student or teacher name missing',
 };
 
-interface ReportLesson extends ReminderRow {
+export interface ReportLesson extends ReminderRow {
   readonly skip_reason: string | null;
+  readonly signed_at: string | null;
+  readonly drive_file_id: string | null;
+  readonly drive_folder_id: string | null;
 }
 
-/** The unsigned-list email for one month. Pure. */
+/** A Jotform submission that did not sign a lesson - listed in the report. */
+export interface UnmatchedSubmission {
+  readonly submission_id: string;
+  readonly outcome: string;
+  readonly detail: string | null;
+}
+
+/**
+ * One month of the report: every lesson by its LOCAL date, and the submissions
+ * that did not sign one. The email and the report sheet (task 040) both read it
+ * here, so they can never disagree about what a month holds.
+ */
+export async function readMonth(
+  db: SupabaseClient,
+  kBusiness: string,
+  month: string,
+): Promise<{ lessons: ReportLesson[]; unmatched: UnmatchedSubmission[] }> {
+  const next = nextMonthKey(month);
+  const lessons = await db.selectAll<ReportLesson>(
+    'lesson_signoff',
+    `k_business=eq.${kBusiness}` +
+      `&dtl_start_local=gte.${month}T00:00:00&dtl_start_local=lt.${next}T00:00:00` +
+      `&select=${REMINDER_COLUMNS},skip_reason,signed_at,drive_file_id,drive_folder_id` +
+      `&order=dtl_start_local.asc,id.asc`,
+  );
+  const unmatched = await db.selectAll<UnmatchedSubmission>(
+    'jotform_submission',
+    `k_business=eq.${kBusiness}&outcome=in.(mismatch,unknown-lesson,no-signature)` +
+      `&first_seen_at=gte.${month}&first_seen_at=lt.${next}` +
+      `&select=submission_id,outcome,detail&order=submission_id.asc`,
+  );
+  return { lessons, unmatched };
+}
+
+/**
+ * The SHORT month-end email (task 040): counts and the link to the month's tab in
+ * the report sheet, which holds the detail and stays current every hour.
+ */
+export function monthReportLinkEmail(
+  month: string,
+  lessons: readonly ReportLesson[],
+  unmatched: readonly UnmatchedSubmission[],
+  link: string,
+): { subject: string; text: string; unsigned: number; skipped: number } {
+  const label = monthLabel(month);
+  const unsigned = lessons.filter((l) => l.status === 'pending' || l.status === 'sent').length;
+  const skipped = lessons.filter((l) => l.status === 'skipped').length;
+  const signed = lessons.filter((l) => l.status === 'signed').length;
+  const text = [
+    `Lesson sign-offs for ${label}. Every lesson must be signed by month end.`,
+    '',
+    `Signed: ${String(signed)}`,
+    `Still unsigned: ${String(unsigned)}`,
+    `Not sent - fix in WellnessLiving: ${String(skipped)}`,
+    ...(unmatched.length > 0
+      ? [`Submissions that did not sign a lesson: ${String(unmatched.length)}`]
+      : []),
+    '',
+    'Every lesson, with its status, form link and signed PDF, is in the sheet below.',
+    'It is updated every hour, so it stays current after this email:',
+    link,
+    '',
+    'Sent automatically by the lesson sign-off sync.',
+  ].join('\n');
+  return {
+    subject: `Unsigned lessons - ${label}: ${String(unsigned)} unsigned, ${String(skipped)} not sent`,
+    text,
+    unsigned,
+    skipped,
+  };
+}
+
+/** The unsigned-list email for one month - the full list, used when there is no sheet link. Pure. */
 export function monthReportEmail(
   signoff: Pick<SignoffConfig, 'formHost' | 'formId'>,
   month: string,
   lessons: readonly ReportLesson[],
-  unmatched: ReadonlyArray<{ submission_id: string; outcome: string; detail: string | null }>,
+  unmatched: readonly UnmatchedSubmission[],
 ): { subject: string; text: string; unsigned: number; skipped: number } {
   const label = monthLabel(month);
   const when = (r: ReminderRow): string =>
@@ -341,9 +430,13 @@ export function monthReportEmail(
 }
 
 /**
- * Sends each due month's unsigned list once. A month is recorded in
+ * Sends each due month's report once. A month is recorded in
  * lesson_signoff_report only after its email went out, so a failed send is
  * retried next hour. Returns the months sent and the months that failed.
+ *
+ * WITH A SHEET LINK for the month (task 040), the email is short: counts and the
+ * link. WITHOUT one - the sheet is not configured, or could not be written this
+ * run - it is the full text list, so the report never goes missing.
  */
 export async function sendDueMonthReports(
   db: SupabaseClient,
@@ -351,6 +444,7 @@ export async function sendDueMonthReports(
   signoff: SignoffConfig,
   kBusiness: string,
   nowMs: number,
+  sheetLink: (month: string) => string | null = () => null,
 ): Promise<{ sent: string[]; failed: string[] }> {
   const out = { sent: [] as string[], failed: [] as string[] };
   if (signoff.startDate === null) return out;
@@ -361,24 +455,12 @@ export async function sendDueMonthReports(
     );
     if (done.length > 0) continue;
 
-    const next = nextMonthKey(month);
-    const lessons = await db.selectAll<ReportLesson>(
-      'lesson_signoff',
-      `k_business=eq.${kBusiness}` +
-        `&dtl_start_local=gte.${month}T00:00:00&dtl_start_local=lt.${next}T00:00:00` +
-        `&select=${REMINDER_COLUMNS},skip_reason&order=dtl_start_local.asc,id.asc`,
-    );
-    const unmatched = await db.selectAll<{
-      submission_id: string;
-      outcome: string;
-      detail: string | null;
-    }>(
-      'jotform_submission',
-      `k_business=eq.${kBusiness}&outcome=in.(mismatch,unknown-lesson,no-signature)` +
-        `&first_seen_at=gte.${month}&first_seen_at=lt.${next}` +
-        `&select=submission_id,outcome,detail&order=submission_id.asc`,
-    );
-    const mail = monthReportEmail(signoff, month, lessons, unmatched);
+    const { lessons, unmatched } = await readMonth(db, kBusiness, month);
+    const link = sheetLink(month);
+    const mail =
+      link === null
+        ? monthReportEmail(signoff, month, lessons, unmatched)
+        : monthReportLinkEmail(month, lessons, unmatched, link);
     const result = await smtp.send({
       to: signoff.to ?? '',
       subject: mail.subject,
