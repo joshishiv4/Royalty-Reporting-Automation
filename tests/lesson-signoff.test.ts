@@ -17,7 +17,15 @@ import {
 } from '../src/sync/lesson-signoff.js';
 
 const K_BUSINESS = '111111';
-const CLASSES = ['Music For Everyone', 'DJ For Everyone', 'Music Production For Everyone'];
+const CLASSES = [
+  'Music For Everyone',
+  'DJ For Everyone',
+  'Music Production For Everyone',
+  'Media For Everyone',
+  'Podcasting For Everyone',
+  'A Joyful Noise',
+  'Video Production For Everyone',
+];
 const SIGNOFF: SignoffConfig = {
   to: 'admin@example.test',
   startDate: '2026-11-24',
@@ -76,16 +84,30 @@ describe('which classes get a sign-off', () => {
     ).toBe(true);
   });
 
-  // The studio excluded these on 25 Nov 2026. "DJ Private" must not slip in on
-  // a loose substring match against "DJ For Everyone".
-  it('excludes Media, Podcasting, A Joyful Noise and DJ Private', () => {
+  // Not on the reimbursement price sheet. "DJ Private" must not slip in on a
+  // loose substring match against "DJ For Everyone".
+  it('excludes Private and Group Institutional classes', () => {
+    for (const title of [
+      'DJ Private | Virtual | 60 Minutes',
+      'Music Private | Live Performance Instruction | 120 Minutes',
+      'Music Production Private | Virtual | 45 Minutes',
+      'Music Group Institutional | 120 Minutes',
+      'Rockband Group Class | 60 Minutes',
+    ]) {
+      expect(isSignoffClass(title, CLASSES), title).toBe(false);
+    }
+  });
+
+  // Added 30 Nov 2026: every family on the studio's reimbursement price sheet.
+  // WL spells two of them with a lower-case "for", which must still match.
+  it('includes the four families added from the price sheet', () => {
     for (const title of [
       'Media For Everyone | 60 Minutes',
       'Podcasting For Everyone | 60 Minutes',
       'A Joyful Noise | 60 Minutes',
-      'DJ Private | Virtual | 60 Minutes',
+      'Video Production for Everyone | 30 minutes',
     ]) {
-      expect(isSignoffClass(title, CLASSES), title).toBe(false);
+      expect(isSignoffClass(title, CLASSES), title).toBe(true);
     }
   });
 });
@@ -455,7 +477,7 @@ describe('lessonSignoffCandidates', () => {
 
   it('leaves out an excluded class', async () => {
     const w = world();
-    (w.session[0] as { text_title: string }).text_title = 'Media For Everyone | 60 Minutes';
+    (w.session[0] as { text_title: string }).text_title = 'DJ Private | Virtual | 60 Minutes';
     const { db } = fakeDb(w);
     expect(await lessonSignoffCandidates(db, K_BUSINESS, SIGNOFF)).toEqual([]);
   });
