@@ -155,7 +155,9 @@ inbox, and the month-end list names them.
 owns or can edit both folders — the studio's, eventually):
 
 1. console.cloud.google.com → New project.
-2. APIs & Services → Library → **Google Drive API** → Enable.
+2. APIs & Services → Library → **Google Drive API** → Enable. For the monthly report sheet
+   (task 040, below) enable **Google Sheets API** the same way. The refresh token's full
+   `drive` scope covers Sheets, so no new token is needed.
 3. Google Auth Platform (older UI: OAuth consent screen): app name, support email. Audience:
    **Internal** on a Workspace account; on a plain Gmail account **External**, add the account
    as a test user, then **Publish app** ("In production"). **An app left in "Testing" issues
@@ -181,6 +183,32 @@ two folder ids; the project and client stay.
 to `SIGNOFF_TO`, once per lesson. The usual cause is the Jotform integration switched off or
 pointed elsewhere. Nothing needs re-running once it is fixed — the pass looks for every
 unfiled signed lesson's PDF every hour.
+
+#### Monthly report sheet (task 040, optional)
+
+`lesson_signoff_report` keeps a Google Sheet, **"Lesson sign-offs"**, in the root folder
+(beside the month folders): one tab per lesson month ("NOVEMBER 2026", newest first). Each
+tab opens with a title, the month's counts and when it was last updated; then a table with a
+frozen blue header row and filter buttons, one row per lesson: Status coloured green (Signed),
+amber (Unsigned) or red (Not sent), the reason, when the form was emailed, reminders sent, when
+it was signed, an **Open PDF** link to the filed PDF and, for unsigned lessons, an **Open
+form** link. Submissions that did not sign a lesson are listed in their own section below. This month's and last month's tabs are **rewritten every hourly sync**, so anything
+typed into the sheet is overwritten; add notes in a tab of your own instead, which the sync
+never touches. The sync creates the sheet the first time and finds it again by a tag, so do
+not delete it; renaming or moving it inside the root folder is fine.
+
+The month-end email (09:00 studio time the day before the last day, once per month) is then
+short: the counts and a link to that month's tab. When the sheet is not set up, or cannot be
+written that run, the email carries the full list as before, and a sheet failure marks the
+run `failed` after the email has gone.
+
+| Variable                 | Kind       | Rotatable | Owner / source                                                                             |
+| ------------------------ | ---------- | --------- | ------------------------------------------------------------------------------------------ |
+| `GOOGLE_SHEETS_API_HOST` | coordinate | no        | `sheets.googleapis.com`. Plus the phase 3 Google settings above and the Sheets API enabled |
+
+Set it as a GitHub secret (`sync-run.yml` passes it). A first run failing with
+`Sheets error 403: Google Sheets API has not been used in project …` means step 2's Sheets
+API is not enabled yet.
 
 #### Jotform webhook: filed within a minute (task 039, optional)
 

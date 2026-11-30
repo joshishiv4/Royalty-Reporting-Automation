@@ -1,7 +1,7 @@
 # Status and plan
 
 Last updated **30 Nov 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 30 Nov update covers the sign-off class list entry under "In progress" only. The 27 Nov update covers the two `sync_queue`
+than none, because it is believed. (The 30 Nov update covers the sign-off class list and report sheet entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -990,6 +990,46 @@ works on the Free plan.
   JSON alike).
 - The webhook files only after the hourly `lesson_signoff_file` pass has run once on that
   database (it creates the lock's row). On this database it has.
+
+### Lesson sign-off report as a Google Sheet — code complete, not deployed (task 040, 30 Nov 2026)
+
+New pass `lesson_signoff_report`, last of the sign-off passes (`after` the other four).
+Every run it rewrites this month's and last month's tab of a **"Lesson sign-offs"** Google
+Sheet in the root folder, laid out as a report (asked for by the user, 30 Nov): title, the
+month's counts and the update time; a frozen, styled header with filter buttons; one row per
+lesson with the Status cell coloured (green Signed, amber Unsigned, red Not sent), reason,
+emailed, reminders, signed, an "Open PDF" link and, for unsigned lessons, an "Open form"
+link; submissions that did not sign a lesson in their own section below. Every row is
+fitted to its content after the column widths are set, so a two-line course code is never
+clipped. Each tab is rewritten in ONE Sheets batchUpdate, so it is never seen half-written.
+The sync creates the sheet and finds it again by an appProperties tag; no new id setting,
+no migration. The month-end email moved here from `lesson_signoff_remind`: with the sheet it
+is short (counts + the tab's link); without it, or when the sheet fails, it is the full list
+as before, and a sheet failure marks the run failed only after the email has gone. Decisions
+confirmed by the user: updated hourly; all lessons with a status; short email with a link.
+
+Google's token exchange and request moved from `src/google/drive.ts` to a shared
+`src/google/auth.ts`, so Drive and the new `src/google/sheets.ts` use one access token per
+run; the Drive client's own tests pass unchanged. New setting `GOOGLE_SHEETS_API_HOST`.
+
+**Verified:** new tests for the Sheets client, the tab layout, the writer, the short email
+and the months kept current; 29 mutations each turned them red - among them a value sent as
+a formula, the old cells or filter not cleared, a link or colour dropped, no rows added past
+1,000, widths not set, the status not coloured, a raw address instead of "Open PDF", the
+header not frozen, the filter running over the submissions, rows never fitted or fitted
+before the widths, a second token per run, a new spreadsheet every run, a sheet failure
+stopping the email, last month not kept current.
+`npm run verify` green.
+**Not covered by a test:** that the pass throws on a sheet failure after the email
+(`runLessonSignoffReportPass` in `pass.ts`; `runMonthReport` itself is tested).
+
+**Not done / blocked:**
+
+- **Not run against Google yet.** Needs the Google Sheets API enabled in the Google Cloud
+  project and the `GOOGLE_SHEETS_API_HOST` GitHub secret (RUNBOOK, "Monthly report sheet").
+  That the refresh token's `drive` scope is accepted by the Sheets API, and that a cell-level
+  link format renders as a link, are from Google's docs, not yet measured.
+- Not deployed. Until it is, `lesson_signoff_remind` on `main` still sends the full list.
 
 ### Lesson sign-off classes widened to the reimbursement price sheet — code complete (30 Nov 2026)
 

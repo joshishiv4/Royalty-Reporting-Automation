@@ -336,6 +336,7 @@ describe('missingWebhookSettings', () => {
           refreshToken: null,
           inboxFolderId: null,
           rootFolderId: null,
+          sheetsApiHost: null,
         },
       },
       smtp: { host: null },

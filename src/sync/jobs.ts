@@ -8,6 +8,7 @@ import {
   runLessonSignoffCheckPass,
   runLessonSignoffFilePass,
   runLessonSignoffRemindPass,
+  runLessonSignoffReportPass,
   runLessonSignoffSyncPass,
   runLocationSyncPass,
   runLoginTypeSyncPass,
@@ -125,14 +126,15 @@ export const JOB_GROUPS: readonly JobGroup[] = [
     expectedEveryHours: 24,
     summary:
       'Client groups (the FI), one emailed Jotform sign-off link per attended SDC lesson, ' +
-      'signatures read back from Jotform, reminders until signed, and the signed PDFs ' +
-      'filed into the month/FI folders in Google Drive.',
+      'signatures read back from Jotform, reminders until signed, the signed PDFs ' +
+      'filed into the month/FI folders in Google Drive, and the monthly report sheet.',
     passes: [
       { job: 'member_group_sync', run: runMemberGroupSyncPass },
       { job: 'lesson_signoff_sync', run: runLessonSignoffSyncPass },
       { job: 'lesson_signoff_check', run: runLessonSignoffCheckPass },
       { job: 'lesson_signoff_remind', run: runLessonSignoffRemindPass },
       { job: 'lesson_signoff_file', run: runLessonSignoffFilePass },
+      { job: 'lesson_signoff_report', run: runLessonSignoffReportPass },
     ],
   },
   {

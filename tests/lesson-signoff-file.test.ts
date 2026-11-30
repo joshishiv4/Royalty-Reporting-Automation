@@ -318,6 +318,7 @@ describe('missingSignoffFileSettings', () => {
         refreshToken: null,
         inboxFolderId: null,
         rootFolderId: null,
+        sheetsApiHost: null,
       },
     };
     expect(

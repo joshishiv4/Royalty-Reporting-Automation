@@ -35,6 +35,7 @@ const config = {
       refreshToken: null,
       inboxFolderId: null,
       rootFolderId: null,
+      sheetsApiHost: null,
     },
   },
 } as unknown as AppConfig;
@@ -104,6 +105,7 @@ describe('runFullSyncPass', () => {
       'lesson_signoff_check',
       'lesson_signoff_remind',
       'lesson_signoff_file',
+      'lesson_signoff_report',
     ]);
     expect(summary.passes.every((p) => p.ran)).toBe(true);
     expect(summary.state).toBe('ok');
@@ -227,6 +229,7 @@ describe('runFullSyncPassParallel', () => {
         'lesson_signoff_check',
         'lesson_signoff_remind',
         'lesson_signoff_file',
+        'lesson_signoff_report',
       ].sort(),
     );
     expect(summary.passes.every((p) => p.ran)).toBe(true);
@@ -308,7 +311,7 @@ describe('runFullSyncPassParallel', () => {
     const summary = await runFullSyncPassParallel(config, { wl, db, now: () => 0 });
 
     // Every pass either ok or failed - none should be missing from the list.
-    expect(summary.passes).toHaveLength(23);
+    expect(summary.passes).toHaveLength(24);
     expect(summary.state).toBe('failed');
     const staff = summary.passes.find((p) => p.job === 'staff_sync');
     expect(staff?.summary?.state).toBe('failed');
@@ -503,10 +506,18 @@ describe('runFullSyncPassParallel - passes that wait (`after`)', () => {
     const find = (job: string) => entries.find((e) => e.job === job);
     expect(find('lesson_signoff_sync')?.after).toEqual(['attendance_sync', 'member_group_sync']);
     expect(find('lesson_signoff_file')?.after).toEqual(['lesson_signoff_check']);
+    // Task 040: the report sheet shows what this run did, so it waits for all four.
+    expect(find('lesson_signoff_report')?.after).toEqual([
+      'lesson_signoff_sync',
+      'lesson_signoff_check',
+      'lesson_signoff_remind',
+      'lesson_signoff_file',
+    ]);
     // Nothing else waits: the flat wave stays flat.
     expect(entries.filter((e) => e.after !== undefined).map((e) => e.job)).toEqual([
       'lesson_signoff_sync',
       'lesson_signoff_file',
+      'lesson_signoff_report',
     ]);
   });
 });

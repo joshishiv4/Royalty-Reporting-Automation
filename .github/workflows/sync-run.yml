@@ -86,6 +86,7 @@ jobs:
           # Phase 3: Google Drive filing (RUNBOOK.md). Same rule: unset is 'skipped'.
           GOOGLE_OAUTH_HOST: ${{ secrets.GOOGLE_OAUTH_HOST }}
           GOOGLE_DRIVE_API_HOST: ${{ secrets.GOOGLE_DRIVE_API_HOST }}
+          GOOGLE_SHEETS_API_HOST: ${{ secrets.GOOGLE_SHEETS_API_HOST }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}

@@ -8,6 +8,7 @@ import {
   remindersDueNow,
   reportMonthsDue,
   sendDueMonthReports,
+  sheetMonths,
   wallClockMs,
 } from '../src/sync/lesson-signoff-remind.js';
 import { fakePostgrest, type Row } from './helpers/fake-postgrest.js';
@@ -32,6 +33,7 @@ const SIGNOFF: SignoffConfig = {
     refreshToken: null,
     inboxFolderId: null,
     rootFolderId: null,
+    sheetsApiHost: null,
   },
 };
 const ID = 'cccccccc-0000-4000-8000-000000000001';
@@ -273,6 +275,43 @@ describe('sendDueMonthReports', () => {
       failed: ['2026-11-01'],
     });
     expect(f.tables.lesson_signoff_report).toEqual([]);
+  });
+
+  // Task 040: with the month's sheet tab, the email is counts and the link only.
+  it('with a sheet link: a short email - counts and the link, no lesson list', async () => {
+    const f = fakePostgrest({
+      lesson_signoff: lessons(),
+      jotform_submission: [],
+      lesson_signoff_report: [],
+    });
+    const { smtp, sent } = fakeSmtp();
+    const LINK = 'https://sheets.example.test/d/abc/edit#gid=7';
+    await sendDueMonthReports(f.db, smtp, SIGNOFF, K_BUSINESS, NOW, (m) =>
+      m === '2026-11-01' ? LINK : null,
+    );
+    expect(sent[0]?.subject).toBe('Unsigned lessons - November 2026: 1 unsigned, 1 not sent');
+    expect(sent[0]?.text).toContain(LINK);
+    expect(sent[0]?.text).toContain('Signed: 1');
+    expect(sent[0]?.text).toContain('Still unsigned: 1');
+    expect(sent[0]?.text).toContain('Not sent - fix in WellnessLiving: 1');
+    // The detail lives in the sheet now.
+    expect(sent[0]?.text).not.toContain('Test Student');
+    expect(sent[0]?.text).not.toContain('lessonId=');
+    expect(f.tables.lesson_signoff_report?.[0]).toMatchObject({
+      unsigned_count: 1,
+      skipped_count: 1,
+    });
+  });
+});
+
+describe('sheetMonths', () => {
+  it('the current month and the one before, never before the start month', () => {
+    expect(sheetMonths(wall(12, 3, 10), '2026-11-24')).toEqual(['2026-11-01', '2026-12-01']);
+    expect(sheetMonths(wall(11, 29, 10), '2026-11-24')).toEqual(['2026-11-01']);
+    expect(sheetMonths(Date.UTC(2027, 0, 5, 10), '2026-11-24')).toEqual([
+      '2026-12-01',
+      '2027-01-01',
+    ]);
   });
 });
 
