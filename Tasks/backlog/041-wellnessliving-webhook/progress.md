@@ -111,3 +111,12 @@ None for stage 1. Stage 2 waits on stage 1's answer: do `Schedule` events fire f
   Dropped a redaction of the presented signature: nothing writes it, so no test could
   prove it mattered.
 
+- Deployed the diagnosis (#53 → dev, #54 → main). 18:39–18:43 IST: nine real WL
+  retries refused, `client.appointment.schedule.updated`, `business: "ours"`,
+  `meta_data.version "1"`, every `wouldMatch` false, signature **88** base64 chars
+  (the guide's scheme makes 44). WL's guide is wrong about what WL sends.
+- Added `wlSignatureScheme`: the documented scheme, then base64 of the hex text of
+  HMAC-SHA256 and HMAC-SHA512, each over the whole body and the V1 bodies. Accepted
+  deliveries log `scheme`; refusals log `signature.decoded` (byte length, is it hex
+  text) - decided without the key. 12 new tests; 8 mutations caught. Next: deploy,
+  read the first `scheme`, narrow the check to it.
