@@ -555,3 +555,46 @@ describe('settings', () => {
     expect(monthTabTitle('2026-11-01')).toBe('NOVEMBER 2026');
   });
 });
+
+/**
+ * 1 Dec 2026: a lesson whose form went out, but which WellnessLiving no longer
+ * marks attended (its status went back). Shown, never acted on.
+ */
+describe('monthTabLayout - a form sent for a lesson WL no longer marks attended', () => {
+  const flaggedSent = lesson(UNFILED, {
+    dtl_start_local: '2026-11-27T17:30:00',
+    no_longer_attended: true,
+  });
+  const flaggedSigned = lesson(SIGNED, {
+    status: 'signed',
+    signed_at: '2026-11-26T14:39:16+00:00',
+    drive_file_id: 'pdf-1',
+    drive_folder_id: 'fi-iss',
+    no_longer_attended: true,
+  });
+  const layout = layoutOf([flaggedSigned, flaggedSent]);
+  const rows = layout.rows.slice(HEADER_ROW + 1);
+  const at = (r: readonly SheetCell[] | undefined, name: (typeof SHEET_HEADER)[number]) =>
+    r?.[col(name)] ?? { text: '(missing)' };
+
+  it('an unsigned one is "Not attended", grey, with no form link to sign it by', () => {
+    const r = rows[1];
+    expect(at(r, 'Status')).toMatchObject({ text: 'Not attended', background: COLORS.subHeaderBg });
+    expect(at(r, 'Reason').text).toBe(
+      'WellnessLiving no longer marks this lesson attended - reminders stopped',
+    );
+    expect(at(r, 'Form link').text).toBe('');
+  });
+
+  it('a signed one stays Signed - a signature happened - and its reason warns', () => {
+    const r = rows[0];
+    expect(at(r, 'Status').text).toBe('Signed');
+    expect(at(r, 'Reason').text).toContain('no longer marks this lesson attended');
+  });
+
+  it('the counts line names them, and they are not counted as Unsigned', () => {
+    expect(layout.rows[1]?.[0]?.text).toBe(
+      'Lessons: 2    Signed: 1    Unsigned: 0    Not sent: 0    No longer attended in WL - check: 2',
+    );
+  });
+});

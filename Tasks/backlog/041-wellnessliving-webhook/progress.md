@@ -107,7 +107,7 @@ None for stage 1. Stage 2 waits on stage 1's answer: do `Schedule` events fire f
   `features/HRRAFEBAV-174-V2`): reason (no-key / no-signature / mismatch), the
   signature header's length and character class, and whether V1 (no `meta_data`),
   V1 PHP-encoded (`\/`, `\uXXXX`), hex, base64- or hex-decoded key, or a trimmed body
-  would have matched. Booleans only. Still 401. 10 new tests; 11 mutations caught.
+  would have matched. Booleans only. Still 401. 8 new tests; 11 mutations caught.
   Dropped a redaction of the presented signature: nothing writes it, so no test could
   prove it mattered.
 
@@ -147,3 +147,11 @@ None for stage 1. Stage 2 waits on stage 1's answer: do `Schedule` events fire f
 - NOT yet measured: whether marking an appointment attended fires a delivery. The
   live acceptance test (RUNBOOK) answers it. Needs the sign-off + SMTP settings on
   Vercel first.
+- 1 Dec, LIVE END TO END (#57/#58): an SDC appointment marked attended in WL fired a
+  delivery within the minute, the webhook sent the sign-off, it was signed and filed to
+  Drive. Open question 2 answered: attendance changes DO fire. Bookings fire the same
+  topic (re-read as Booked → `not-attended`).
+- 1 Dec (`features/HRRAFEBAV-176`): a lesson WL un-attends after its form went out.
+  Nothing undone; reminders stop (`not-attended`, count kept); sheet and month-end email
+  flag it ("Not attended", not counted as unsigned). Shared check `noLongerAttended`
+  (flags only when a row exists and none is attended). 8 tests; 11 mutations caught.
