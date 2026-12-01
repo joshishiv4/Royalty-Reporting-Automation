@@ -93,9 +93,18 @@ export function monthTabTitle(month: string): string {
   return monthFolderName(`${month}T00:00:00`) ?? month;
 }
 
-export function statusOf(l: Pick<ReportLesson, 'status'>): 'Signed' | 'Unsigned' | 'Not sent' {
+/**
+ * A lesson's status in the sheet. 'Not attended' (1 Dec 2026): the form went out
+ * but WL no longer marks the lesson attended, so it is not waiting for a
+ * signature any more - reminders have stopped. A SIGNED lesson stays 'Signed'
+ * either way (a signature happened); its Reason column carries the warning.
+ */
+export function statusOf(
+  l: Pick<ReportLesson, 'status' | 'no_longer_attended'>,
+): 'Signed' | 'Unsigned' | 'Not sent' | 'Not attended' {
   if (l.status === 'signed') return 'Signed';
   if (l.status === 'skipped') return 'Not sent';
+  if (l.no_longer_attended === true) return 'Not attended';
   return 'Unsigned';
 }
 
@@ -116,6 +125,11 @@ export function studioTime(iso: string | null, timeZone: string): string {
 
 /** Why a lesson is not (yet) signed, in words. Empty for a signed lesson. */
 function reasonOf(l: ReportLesson): string {
+  if (l.no_longer_attended === true) {
+    return l.status === 'signed'
+      ? 'Signed, but WellnessLiving no longer marks this lesson attended - check with the studio'
+      : 'WellnessLiving no longer marks this lesson attended - reminders stopped';
+  }
   if (l.status === 'skipped') return SKIP_TEXT[l.skip_reason ?? ''] ?? l.skip_reason ?? 'unknown';
   if (l.status === 'pending') return 'Form email not sent yet - retried automatically';
   return '';
@@ -145,6 +159,7 @@ const STATUS_STYLE: Readonly<Record<string, { background: Rgb; color: Rgb }>> = 
   Signed: { background: COLORS.signedBg, color: COLORS.signedText },
   Unsigned: { background: COLORS.unsignedBg, color: COLORS.unsignedText },
   'Not sent': { background: COLORS.notSentBg, color: COLORS.notSentText },
+  'Not attended': { background: COLORS.subHeaderBg, color: COLORS.quiet },
 };
 
 /** Pixel widths, column A onwards, matching SHEET_HEADER. */
@@ -162,8 +177,8 @@ function lessonRow(
   pdfLinks: ReadonlyMap<string, string>,
 ): SheetCell[] {
   const status = statusOf(l);
-  const unsigned = l.status === 'sent' || l.status === 'pending';
-  const fields = unsigned ? fieldsOf(l) : null;
+  // No form link for a lesson WL no longer marks attended: nobody should sign it.
+  const fields = status === 'Unsigned' ? fieldsOf(l) : null;
   const pdfLink = l.status === 'signed' ? pdfLinks.get(l.id) : undefined;
   let pdf: SheetCell = plain('');
   if (pdfLink !== undefined) pdf = { text: 'Open PDF', link: pdfLink };
@@ -201,6 +216,7 @@ export function monthTabLayout(
   nowMs: number,
 ): TabLayout {
   const count = (s: string) => lessons.filter((l) => statusOf(l) === s).length;
+  const flagged = lessons.filter((l) => l.no_longer_attended === true).length;
   const rows: SheetCell[][] = [
     [
       {
@@ -214,7 +230,8 @@ export function monthTabLayout(
       {
         text:
           `Lessons: ${String(lessons.length)}    Signed: ${String(count('Signed'))}    ` +
-          `Unsigned: ${String(count('Unsigned'))}    Not sent: ${String(count('Not sent'))}`,
+          `Unsigned: ${String(count('Unsigned'))}    Not sent: ${String(count('Not sent'))}` +
+          (flagged > 0 ? `    No longer attended in WL - check: ${String(flagged)}` : ''),
         bold: true,
         fit: 'overflow',
       },

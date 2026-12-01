@@ -329,6 +329,40 @@ export async function lessonSignoffCandidates(
   return [...out];
 }
 
+/**
+ * Which of these lessons WellnessLiving NO LONGER marks attended: a stored
+ * attendance row exists for the k_visit and none of its rows says attended.
+ *
+ * WHY (1 Dec 2026). A lesson's status can be changed back in WL - Attended to
+ * Booked or Confirmed - after its form was emailed, or even signed and filed.
+ * Nothing is undone then: the form, the signature and the Drive PDF are real
+ * records and stay. But reminders must stop chasing a signature for a lesson
+ * that no longer counts, and the report must show the mismatch so the studio can
+ * decide. Both ask here.
+ *
+ * A k_visit with NO attendance row is not flagged: absence is not evidence (it
+ * may not be stored yet), and only an explicit "not attended" stops anything.
+ * Several rows can share a k_visit after a reschedule; any attended one counts.
+ */
+export async function noLongerAttended(
+  db: SupabaseClient,
+  kVisits: readonly string[],
+): Promise<Set<string>> {
+  const seen = new Map<string, boolean>();
+  const unique = [...new Set(kVisits)];
+  for (let i = 0; i < unique.length; i += 100) {
+    const chunk = unique.slice(i, i + 100);
+    const rows = await db.selectAll<{ k_visit: string; id_visit: string | null }>(
+      'attendance',
+      `k_visit=in.(${chunk.join(',')})&select=k_visit,id_visit&order=k_visit.asc`,
+    );
+    for (const r of rows) {
+      seen.set(r.k_visit, (seen.get(r.k_visit) ?? false) || r.id_visit === ID_VISIT_ATTENDED);
+    }
+  }
+  return new Set([...seen].filter(([, attended]) => !attended).map(([k]) => k));
+}
+
 /** The eligible group's key (SIGNOFF_GROUP, "SDC Clients"), or null when not stored. */
 async function eligibleGroupKey(
   db: SupabaseClient,

@@ -788,6 +788,13 @@ accepted with `scheme: "sha256-hex-text/without-meta-php"`:
   `k_appointment`, `uid`, `a_staff.0.k_staff`, `is_checkin`, `status`,
   `a_appointment_visit_info.id_visit`, `dt_date_local` and the client block. The first
   ones seen were WL's held retries from 27 Nov.
+- **Marking an appointment attended DOES fire a delivery** (measured 1 Dec 2026, task
+  041's open question 2): an SDC appointment set to Attended in the back office arrived
+  as `client.appointment.schedule.updated` within the minute, and stage 2 sent its
+  sign-off form. **Booking** appointments fires the same topic too: a client's new bookings
+  arrived as consecutive `k_appointment`s, each re-read as Booked (`not-attended`). So
+  the topic means "an appointment changed", not "attendance changed" — which is why the
+  webhook always re-reads the visit rather than trusting the topic or the body.
 
 `wlSignatureScheme` now accepts exactly these two schemes; the other five candidates are
 gone.

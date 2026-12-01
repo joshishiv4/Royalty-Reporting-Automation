@@ -3,7 +3,9 @@ import type { SignoffConfig } from '../src/config/schema.js';
 import type { MailEnvelope, SmtpClient } from '../src/notify/smtp.js';
 import {
   missingSignoffRemindSettings,
+  monthReportLinkEmail,
   processReminder,
+  readMonth,
   reminderSchedule,
   remindersDueNow,
   reportMonthsDue,
@@ -11,6 +13,7 @@ import {
   sheetMonths,
   wallClockMs,
 } from '../src/sync/lesson-signoff-remind.js';
+import { noLongerAttended } from '../src/sync/lesson-signoff.js';
 import { fakePostgrest, type Row } from './helpers/fake-postgrest.js';
 
 const K_BUSINESS = '111111';
@@ -324,5 +327,106 @@ describe('missingSignoffRemindSettings', () => {
         smtp: { host: 'smtp.example.test' } as never,
       }),
     ).toEqual(['JOTFORM_API_KEY']);
+  });
+});
+
+/**
+ * 1 Dec 2026: WL's status went back from Attended after the form was emailed.
+ * Reminders stop; the month report shows it; nothing is undone.
+ */
+describe('a lesson WellnessLiving no longer marks attended', () => {
+  const at = (iso: string) => Date.parse(iso);
+  const attendance = (k_visit: string, id_visit: string): Row => ({ k_visit, id_visit });
+
+  it('gets no reminder, and its reminder count is left as it was', async () => {
+    const f = fakePostgrest({
+      lesson_signoff: [sentLesson()],
+      jotform_submission: [],
+      attendance: [attendance('700000001', '1')],
+    });
+    const { smtp, sent } = fakeSmtp();
+    expect(await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'))).toEqual({
+      kind: 'not-attended',
+    });
+    expect(sent).toEqual([]);
+    expect(f.writes.filter((w) => w.op === 'update')).toEqual([]);
+  });
+
+  it('is reminded as usual while WL still says attended', async () => {
+    const f = fakePostgrest({
+      lesson_signoff: [sentLesson()],
+      jotform_submission: [],
+      attendance: [attendance('700000001', '3')],
+    });
+    const { smtp, sent } = fakeSmtp();
+    expect((await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'))).kind).toBe(
+      'sent',
+    );
+    expect(sent).toHaveLength(1);
+  });
+
+  // A reschedule can leave two rows on one k_visit: any attended one counts.
+  it('counts as attended if any of its rows says attended', async () => {
+    const f = fakePostgrest({ attendance: [attendance('7', '1'), attendance('7', '3')] });
+    expect([...(await noLongerAttended(f.db, ['7']))]).toEqual([]);
+  });
+
+  // Absence is not evidence: a lesson not stored is never flagged.
+  it('a lesson with no attendance row is not flagged', async () => {
+    const f = fakePostgrest({ attendance: [] });
+    expect([...(await noLongerAttended(f.db, ['7']))]).toEqual([]);
+  });
+
+  it('readMonth flags sent and signed lessons only, and the month email lists them apart', async () => {
+    const f = fakePostgrest({
+      lesson_signoff: [
+        sentLesson({ id: 'sent-ok', k_visit: '1', dtl_start_local: '2026-11-24T17:30:00' }),
+        sentLesson({ id: 'sent-gone', k_visit: '2', dtl_start_local: '2026-11-25T17:30:00' }),
+        sentLesson({
+          id: 'signed-gone',
+          k_visit: '3',
+          status: 'signed',
+          dtl_start_local: '2026-11-26T17:30:00',
+        }),
+        sentLesson({
+          id: 'skipped-gone',
+          k_visit: '4',
+          status: 'skipped',
+          skip_reason: 'no-fi',
+          dtl_start_local: '2026-11-27T17:30:00',
+        }),
+      ],
+      attendance: [
+        attendance('1', '3'),
+        attendance('2', '6'),
+        attendance('3', '1'),
+        attendance('4', '6'),
+      ],
+      jotform_submission: [],
+      lesson_signoff_report: [],
+    });
+    const { lessons } = await readMonth(f.db, K_BUSINESS, '2026-11-01');
+    expect(lessons.map((l) => [l.id, l.no_longer_attended === true])).toEqual([
+      ['sent-ok', false],
+      ['sent-gone', true],
+      ['signed-gone', true],
+      ['skipped-gone', false],
+    ]);
+
+    const { smtp, sent } = fakeSmtp();
+    await sendDueMonthReports(f.db, smtp, SIGNOFF, K_BUSINESS, Date.parse('2026-11-29T15:00:00Z'));
+    // The un-attended sent lesson is not "still unsigned": nobody should sign it.
+    expect(sent[0]?.subject).toBe('Unsigned lessons - November 2026: 1 unsigned, 1 not sent');
+    expect(sent[0]?.text).toContain(
+      'Form sent, but no longer attended in WellnessLiving - check (2):',
+    );
+    expect(sent[0]?.text).toContain('Wednesday, November 25, 2026, 5:30 PM - Test Student');
+    expect(sent[0]?.text).toContain('not signed, reminders stopped');
+    expect(f.tables.lesson_signoff_report?.[0]).toMatchObject({ unsigned_count: 1 });
+
+    // The short email (with the sheet link) counts them too.
+    const short = monthReportLinkEmail('2026-11-01', lessons, [], 'https://sheet.example.test');
+    expect(short.unsigned).toBe(1);
+    expect(short.text).toContain('Form sent, but no longer attended in WellnessLiving - check: 2');
   });
 });

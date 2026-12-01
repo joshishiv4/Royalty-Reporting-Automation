@@ -8,6 +8,7 @@ import {
   formatLessonTime,
   localDate,
   missingSignoffSettings,
+  noLongerAttended,
   signoffEmail,
   type SignoffFields,
 } from './lesson-signoff.js';
@@ -215,6 +216,8 @@ export async function remindersDueNow(
 export type ReminderResult =
   | { readonly kind: 'sent'; readonly step: number }
   | { readonly kind: 'not-needed' }
+  /** WL no longer marks the lesson attended: no reminder, and the count is kept. */
+  | { readonly kind: 'not-attended' }
   | { readonly kind: 'wait-for-check' }
   | { readonly kind: 'send-failed'; readonly detail: string };
 
@@ -261,6 +264,14 @@ export async function processReminder(
     nowMs,
   );
   if (due <= row.reminder_count) return { kind: 'not-needed' };
+
+  // NOT FOR A LESSON THAT NO LONGER COUNTS (1 Dec 2026). WL's status went back
+  // from Attended after the form was emailed: chasing the signature would ask the
+  // admin to sign off a lesson that did not happen. reminder_count is NOT moved,
+  // so if the lesson is marked attended again the due reminder goes out then.
+  if ((await noLongerAttended(db, [row.k_visit])).has(row.k_visit)) {
+    return { kind: 'not-attended' };
+  }
 
   // A submission for this lesson is waiting to be checked: it may be the
   // signature. Reminding now would ask a parent who has already signed.
@@ -309,7 +320,20 @@ export interface ReportLesson extends ReminderRow {
   readonly signed_at: string | null;
   readonly drive_file_id: string | null;
   readonly drive_folder_id: string | null;
+  /**
+   * Sent or signed, but WL no longer marks the lesson attended (its status went
+   * back after the form was emailed). Shown, never acted on: the studio decides.
+   * Set by readMonth; absent reads as false.
+   */
+  readonly no_longer_attended?: boolean;
 }
+
+/** An unsigned lesson still waiting for its signature - not one WL has since un-attended. */
+const isUnsigned = (l: ReportLesson): boolean =>
+  (l.status === 'pending' || l.status === 'sent') && l.no_longer_attended !== true;
+
+/** Sent or signed, and WL no longer says attended. */
+const isNoLongerAttended = (l: ReportLesson): boolean => l.no_longer_attended === true;
 
 /** A Jotform submission that did not sign a lesson - listed in the report. */
 export interface UnmatchedSubmission {
@@ -329,12 +353,20 @@ export async function readMonth(
   month: string,
 ): Promise<{ lessons: ReportLesson[]; unmatched: UnmatchedSubmission[] }> {
   const next = nextMonthKey(month);
-  const lessons = await db.selectAll<ReportLesson>(
+  const stored = await db.selectAll<ReportLesson>(
     'lesson_signoff',
     `k_business=eq.${kBusiness}` +
       `&dtl_start_local=gte.${month}T00:00:00&dtl_start_local=lt.${next}T00:00:00` +
       `&select=${REMINDER_COLUMNS},skip_reason,signed_at,drive_file_id,drive_folder_id` +
       `&order=dtl_start_local.asc,id.asc`,
+  );
+  // Only a form that went out can be at odds with WL's attendance.
+  const flagged = await noLongerAttended(
+    db,
+    stored.filter((l) => l.status === 'sent' || l.status === 'signed').map((l) => l.k_visit),
+  );
+  const lessons = stored.map((l) =>
+    flagged.has(l.k_visit) ? { ...l, no_longer_attended: true } : l,
   );
   const unmatched = await db.selectAll<UnmatchedSubmission>(
     'jotform_submission',
@@ -356,15 +388,19 @@ export function monthReportLinkEmail(
   link: string,
 ): { subject: string; text: string; unsigned: number; skipped: number } {
   const label = monthLabel(month);
-  const unsigned = lessons.filter((l) => l.status === 'pending' || l.status === 'sent').length;
+  const unsigned = lessons.filter(isUnsigned).length;
   const skipped = lessons.filter((l) => l.status === 'skipped').length;
   const signed = lessons.filter((l) => l.status === 'signed').length;
+  const notAttended = lessons.filter(isNoLongerAttended).length;
   const text = [
     `Lesson sign-offs for ${label}. Every lesson must be signed by month end.`,
     '',
     `Signed: ${String(signed)}`,
     `Still unsigned: ${String(unsigned)}`,
     `Not sent - fix in WellnessLiving: ${String(skipped)}`,
+    ...(notAttended > 0
+      ? [`Form sent, but no longer attended in WellnessLiving - check: ${String(notAttended)}`]
+      : []),
     ...(unmatched.length > 0
       ? [`Submissions that did not sign a lesson: ${String(unmatched.length)}`]
       : []),
@@ -393,8 +429,9 @@ export function monthReportEmail(
   const label = monthLabel(month);
   const when = (r: ReminderRow): string =>
     `${formatLessonDate(r.dtl_start_local) ?? r.dtl_start_local}, ${formatLessonTime(r.dtl_start_local) ?? ''}`;
-  const unsigned = lessons.filter((l) => l.status === 'pending' || l.status === 'sent');
+  const unsigned = lessons.filter(isUnsigned);
   const skipped = lessons.filter((l) => l.status === 'skipped');
+  const notAttended = lessons.filter(isNoLongerAttended);
 
   const lines = [`Lesson sign-offs for ${label}. Every lesson must be signed by month end.`, ''];
   lines.push(`Still unsigned (${String(unsigned.length)}):`);
@@ -411,6 +448,18 @@ export function monthReportEmail(
   for (const l of skipped) {
     const reason = SKIP_TEXT[l.skip_reason ?? ''] ?? l.skip_reason ?? 'unknown';
     lines.push(`- ${when(l)} - ${l.student_name ?? '?'} - ${reason}`);
+  }
+  if (notAttended.length > 0) {
+    lines.push(
+      '',
+      `Form sent, but no longer attended in WellnessLiving - check (${String(notAttended.length)}):`,
+    );
+    for (const l of notAttended) {
+      lines.push(
+        `- ${when(l)} - ${l.student_name ?? '?'} - ${l.teacher_name ?? '?'} - ` +
+          (l.status === 'signed' ? 'signed' : 'not signed, reminders stopped'),
+      );
+    }
   }
   if (unmatched.length > 0) {
     lines.push('', `Submissions that did not sign a lesson (${String(unmatched.length)}):`);
