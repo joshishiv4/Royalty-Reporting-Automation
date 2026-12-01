@@ -12,16 +12,23 @@ For what the system IS, read [ARCHITECTURE.md](ARCHITECTURE.md) and
 
 ## 1. The one thing to do next
 
-**Task 041, stage 1 — LIVE since 30 Nov 2026, but WL's real deliveries are refused.**
+**Task 041, stage 1 — WORKING since 30 Nov 2026: WL's real deliveries are accepted.
+Next is stage 2.**
 
-Update, 30 Nov night: the diagnosis (`wl_webhook_rejected`, #53/#54) is on `main` and
-named the cause. WL's real signature is **88 base64 characters**, not the guide's 44, so
-WL does not sign as its guide says (WL-API-NOTES has the measurement). Branch
-`features/HRRAFEBAV-174-V2` now accepts the two 88-character candidates and logs which
-one matched as `scheme`. **Next:** merge and deploy it, wait for WL's next retry (or mark
-a lesson attended), find `wl_webhook_received` with `business: "ours"`, write its
-`scheme` into WL-API-NOTES and narrow `wlSignatureScheme` to that one. If it is still
-refused, read `signature.decoded` (RUNBOOK table) and ask WL to confirm the key.
+Update, 1 Dec: real deliveries pass (`wl_webhook_received`, `business: "ours"`). WL signs
+the **V1** way, not as its V2 guide says: base64 of the hex text of HMAC-SHA256, over the
+body without `meta_data`, PHP-encoded (WL-API-NOTES has the measurement and the one risk
+it leaves). Branch `features/HRRAFEBAV-175` narrows the check to that scheme plus the
+guide's V2. Appointments fire (`client.appointment.schedule.updated`).
+
+**Next:**
+
+1. Merge and deploy `features/HRRAFEBAV-175`. For a day, watch the logs for any
+   `wl_webhook_rejected` with `userAgentIsWl: true`: that would be the V1 rebuild risk.
+2. Optional, removes that risk: ask WL to move the subscription to V2. No code change
+   needed; `scheme` would then read `sha256/whole`.
+3. **Stage 2** (act on a delivery). Read the task's "Traps for stage 2" first and agree
+   the plan with the user before writing code.
 
 The notes below are from earlier the same day, before deployment.
 [`Tasks/backlog/041-wellnessliving-webhook/`](../Tasks/backlog/041-wellnessliving-webhook/)

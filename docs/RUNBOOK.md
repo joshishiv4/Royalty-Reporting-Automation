@@ -279,16 +279,16 @@ so fixing a refusal recovers the deliveries it refused.
 | `wouldMatch.keyBase64Decoded` / `keyHexDecoded` true         | The key must be decoded before use. Change the check.                                      |
 | `wouldMatch.trimmedBody` true                                | Something between WL and here added whitespace to the body. Look at the relay.             |
 
-| `signature.length: 88`, `signature.decoded.isHexText: true` | WL base64-encodes the HMAC's hex **text** (measured 30 Nov 2026, see WL-API-NOTES). The check accepts this; if it is still refused, the key is wrong. |
-| `signature.length: 88`, `isHexText: false` | WL uses HMAC-SHA512, also accepted; if still refused, the key is wrong. |
+| `signature.length: 88`, `signature.decoded.isHexText: true`, `userAgentIsWl: true` | WL's V1 scheme, refused. Either the key is wrong, or this body holds a value the PHP rebuild cannot reproduce (a float like `1.0`, numeric keys; see WL-API-NOTES). If other deliveries are accepted, it is the second: ask WL to switch the subscription to V2. |
+| `signature.length: 88`, `isHexText: false` | Not WL's measured scheme (perhaps HMAC-SHA512). WL has changed how it signs; this is not accepted. |
 
 Nothing in the line is the key or a signature: only booleans, lengths and the header's
 character class (`signature.shape`). The route still answers 401 in every case above.
 
-**An accepted delivery's `scheme`** says how WL signed it: `sha256/whole` is the guide's
-scheme; `sha256-hex-text/…` and `sha512/…` are the 88-character alternatives, over the
-`whole` body or the V1 body (`without-meta`, `without-meta-php`). WL's guide disagrees
-with what WL sends, so this field is the record of truth; narrow the check to it.
+**An accepted delivery's `scheme`** says how WL signed it. Exactly two are accepted:
+`sha256-hex-text/without-meta-php` is the V1 scheme WL really uses (measured 30 Nov 2026);
+`sha256/whole` is the guide's V2 scheme, and seeing it means the subscription has moved
+to V2.
 
 ## 2. Where they live
 

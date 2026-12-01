@@ -120,3 +120,13 @@ None for stage 1. Stage 2 waits on stage 1's answer: do `Schedule` events fire f
   deliveries log `scheme`; refusals log `signature.decoded` (byte length, is it hex
   text) - decided without the key. 12 new tests; 8 mutations caught. Next: deploy,
   read the first `scheme`, narrow the check to it.
+- 30 Nov 13:49 UTC, after #55/#56 deployed: real deliveries ACCEPTED,
+  `scheme: "sha256-hex-text/without-meta-php"`, `business: "ours"`, topic
+  `client.appointment.schedule.updated`. So the subscription is V1: base64 of the hex
+  text of HMAC-SHA256 over the body without `meta_data`, PHP-encoded. Appointments
+  fire - the open question for stage 2 is answered yes.
+- 1 Dec (`features/HRRAFEBAV-175`): narrowed `wlSignatureScheme` to that scheme plus
+  the guide's V2 (kept so a V2 switch needs no code); the five other candidates
+  removed, each now pinned as refused. Known gap pinned by a test: a float PHP writes
+  as `1.0` cannot be rebuilt, so such a delivery is refused; V2 removes the gap.
+  9 mutations caught. **Stage 1 done once deployed. Next: stage 2.**

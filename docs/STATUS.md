@@ -1,7 +1,7 @@
 # Status and plan
 
-Last updated **30 Nov 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+Last updated **1 Dec 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -991,7 +991,7 @@ works on the Free plan.
 - The webhook files only after the hourly `lesson_signoff_file` pass has run once on that
   database (it creates the lock's row). On this database it has.
 
-### WellnessLiving webhook, stage 1 (listen) — LIVE on production, real deliveries refused (task 041, 30 Nov 2026)
+### WellnessLiving webhook, stage 1 (listen) — LIVE on production, real deliveries accepted (task 041, 30 Nov – 1 Dec 2026)
 
 **Deployed 30 Nov 2026** (royalty #51/#52, portal #26/#27). A manually signed test through
 `www.spindjevents.com/` passed end to end (17:52 IST: portal relayed, route answered 200,
@@ -1007,8 +1007,15 @@ its own guide (base64 of the hex text of an HMAC-SHA256, or HMAC-SHA512; WL-API-
 the reasoning). Third change: `wlSignatureScheme` accepts those candidates, over the whole
 and the V1 bodies, all still HMACs under our key, and `wl_webhook_received` logs which one
 matched; a refusal now also logs what the header decodes to. 8 more mutations caught.
-**Still open:** deploy it, see the first accepted real delivery, record its `scheme` and
-narrow the check to it. Stage 2 not started.
+**Working, 30 Nov 13:49 UTC:** after #55/#56 deployed, real deliveries were accepted
+(`wl_webhook_received`, `business: "ours"`) with `scheme:
+"sha256-hex-text/without-meta-php"`: the subscription is V1, signed as base64 of the hex
+text of HMAC-SHA256 over the body without `meta_data`, PHP-encoded. Appointments fire
+(`client.appointment.schedule.updated`). Fourth change (1 Dec): the check accepts only
+that scheme and the guide's V2, the other five candidates removed; 9 mutations caught.
+**Known risk:** V1 is checked against a rebuilt body, so a value PHP encodes differently
+(a float like `1.0`) would refuse a genuine delivery; asking WL to move the subscription
+to V2 removes it. **Still open:** stage 2 (acting on deliveries), not started.
 
 New Vercel route `api/wellnessliving-webhook.ts` and `src/http/wl-webhook.ts`. WL posts to
 the student portal's root (the URL it holds, unchanged); the portal's `proxy.ts` relays the

@@ -109,9 +109,9 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
       return json(401, { error: 'unauthorized' });
     }
 
-    // WHICH scheme matched (30 Nov 2026): WL's real signatures do not follow its
-    // guide, so several candidates are accepted. This field says which one WL
-    // uses, and then the list in wlSignatureScheme is narrowed to it.
+    // WHICH scheme matched: today WL signs V1 (`sha256-hex-text/without-meta-php`,
+    // measured 30 Nov 2026), not the V2 its guide describes. A `sha256/whole`
+    // here means the subscription has moved to V2.
     logLater('info', 'wl_webhook_received', { scheme });
     return json(200, { ok: true });
   };
