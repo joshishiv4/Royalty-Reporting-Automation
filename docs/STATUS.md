@@ -1,7 +1,7 @@
 # Status and plan
 
 Last updated **1 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+than none, because it is believed. (The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -1017,16 +1017,27 @@ that scheme and the guide's V2, the other five candidates removed; 9 mutations c
 (a float like `1.0`) would refuse a genuine delivery; asking WL to move the subscription
 to V2 removes it.
 
-**Stage 2 (act) — written 1 Dec 2026, not deployed, not measured live.** An appointment
+**Stage 2 (act) — LIVE, measured end to end 1 Dec 2026** (#57/#58). Marking an SDC
+appointment attended in WL fired a delivery, the webhook sent the sign-off form, it was
+signed, and the PDF was filed to Drive — without waiting for the hourly sync. An appointment
 delivery for our business finds the stored visit (`k_appointment` + `uid`), re-reads it
 from WL with the hourly writer, and if it is attended and passes `isSignoffCandidate` (the
 hourly pass's rules, now shared, task 041 trap 1) sends the sign-off under the
 `lesson_signoff_sync` lock (trap 2). The body is used for its two ids only: retries can be
-days stale. 18 new tests; 14 deliberate breakages caught. **Not yet known:** whether
-marking an appointment attended fires a delivery at all (the deliveries seen were retries
-of older changes) — the first live test answers it. **Needs on Vercel:** the sign-off and
-SMTP settings (RUNBOOK). **Not covered:** an appointment booked and attended between two
-syncs (left to the hourly sync), and classes (topic not seen yet).
+days stale. 18 new tests; 14 deliberate breakages caught. **Not covered:** an appointment
+booked and attended between two syncs (left to the hourly sync), and classes (topic not
+seen yet).
+
+**A lesson un-attended after its form went out — 1 Dec 2026, written, not deployed.** WL's
+status can go back from Attended to Booked or Confirmed after the form was emailed, or even
+signed and filed. Nothing is undone (the form, signature and PDF are real records; the
+studio decides). Now: **reminders stop** for such a lesson (`processReminder` →
+`not-attended`, reminder count kept, so they resume if it is marked attended again), and
+the **report sheet and month-end email flag it** — sheet status "Not attended" (or
+"Signed" with a warning reason), no form link, a "No longer attended in WL - check" count;
+it is no longer counted as "still unsigned". One shared check, `noLongerAttended`: flagged
+only when an attendance row exists and none says attended. 8 new tests; 11 deliberate
+breakages caught.
 
 New Vercel route `api/wellnessliving-webhook.ts` and `src/http/wl-webhook.ts`. WL posts to
 the student portal's root (the URL it holds, unchanged); the portal's `proxy.ts` relays the

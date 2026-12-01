@@ -190,9 +190,17 @@ unfiled signed lesson's PDF every hour.
 (beside the month folders): one tab per lesson month ("NOVEMBER 2026", newest first). Each
 tab opens with a title, the month's counts and when it was last updated; then a table with a
 frozen blue header row and filter buttons, one row per lesson: Status coloured green (Signed),
-amber (Unsigned) or red (Not sent), the reason, when the form was emailed, reminders sent, when
-it was signed, an **Open PDF** link to the filed PDF and, for unsigned lessons, an **Open
-form** link. Submissions that did not sign a lesson are listed in their own section below. This month's and last month's tabs are **rewritten every hourly sync**, so anything
+amber (Unsigned), red (Not sent) or grey (**Not attended**), the reason, when the form was
+emailed, reminders sent, when it was signed, an **Open PDF** link to the filed PDF and, for
+unsigned lessons, an **Open form** link.
+
+**"Not attended" / "no longer attended in WL - check"** (1 Dec 2026): the form went out, but
+WellnessLiving's status for the lesson has since gone back from Attended (to Booked,
+Confirmed, cancelled...). Reminders for it have stopped and it is not counted as unsigned.
+A signed one stays "Signed" with a warning in Reason. **Nothing is undone automatically** —
+the form, the signature and the Drive PDF stay. The studio decides: if the lesson did
+happen, mark it attended again in WL (reminders resume, the flag clears at the next hourly
+sync); if it did not, deal with the signed form by hand. Submissions that did not sign a lesson are listed in their own section below. This month's and last month's tabs are **rewritten every hourly sync**, so anything
 typed into the sheet is overwritten; add notes in a tab of your own instead, which the sync
 never touches. The sync creates the sheet the first time and finds it again by a tag, so do
 not delete it; renaming or moving it inside the root folder is fine.
