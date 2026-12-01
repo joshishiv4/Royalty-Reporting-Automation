@@ -2,18 +2,15 @@ import { createHmac } from 'node:crypto';
 import { secretMatches } from './bearer.js';
 
 /**
- * WellnessLiving's V2 webhook: the signature check, and what of a delivery is
- * safe to log (task 041, stage 1 - listen only).
+ * WellnessLiving's webhook: the signature check, and what of a delivery is safe
+ * to log (task 041, stage 1 - listen only).
  *
- * THE SIGNATURE IS OVER THE RAW BYTES. WellnessLiving signs
- * `base64(HMAC-SHA256(webhook_key, raw body))`, the WHOLE body including
- * `meta_data` (V2; V1 left it out), and sends it in `X-Signature-256`. A body
- * that is parsed and serialised again can differ in key order, spacing, `\/`
- * escaping or unicode escaping, and then the signature no longer matches - their
- * guide's first listed pitfall. So this takes the bytes as they arrived, and the
- * caller parses only after it says yes.
+ * The signature arrives in `X-Signature-256`. WL's V2 guide says it is
+ * `base64(HMAC-SHA256(webhook_key, raw body))`; what WL really sends is the V1
+ * scheme, which wlSignatureScheme below describes. The raw bytes are kept as they
+ * arrived, and the caller parses only after the check says yes.
  *
- * Base64, not hex: a hex digest of the right HMAC is still refused.
+ * A plain hex digest of the right HMAC is refused.
  */
 export function wlSignatureMatches(
   rawBody: Uint8Array,
@@ -24,28 +21,33 @@ export function wlSignatureMatches(
 }
 
 /**
- * Which signing scheme a delivery's signature matched, or null for none.
+ * Which signing scheme a delivery's signature matched, or null for none. Exactly
+ * two are accepted:
  *
- * THE GUIDE IS NOT WHAT WL SENDS (measured 30 Nov 2026). Every real delivery was
- * refused, and the logged diagnosis said the header is 88 base64 characters. The
- * guide's scheme makes 44 (32 bytes). 88 is 64 bytes, which two things produce:
+ * - `sha256-hex-text/without-meta-php` - WHAT WL REALLY SENDS (measured 30 Nov
+ *   2026). Our subscription is V1 (`meta_data.version "1"`), and V1 signs:
+ *   base64 of the HEX TEXT of HMAC-SHA256 - PHP's
+ *   `base64_encode(hash_hmac('sha256', $body, $key))` without the raw-output
+ *   `true` - over the body WITHOUT `meta_data`, written as PHP's json_encode
+ *   writes it (`\/`, `\uXXXX`). Its header is 88 base64 characters, where the
+ *   guide's scheme makes 44. Every real delivery was refused until this was found.
+ *   Found by accepting six candidates (hex text or SHA-512, over the whole body,
+ *   the V1 body, or the V1 body PHP-encoded) and logging which one matched: real
+ *   deliveries at 13:49 UTC, 30 Nov, matched this one. The other five were dropped.
+ * - `sha256/whole` - WL's V2 guide: base64(HMAC-SHA256) over the raw bytes.
+ *   NOT what WL sends today. Kept so that switching the subscription to V2 does
+ *   not silently stop every delivery.
  *
- * - `sha256-hex-text`: base64 of the HEX TEXT of an HMAC-SHA256. PHP's
- *   `base64_encode(hash_hmac('sha256', $body, $key))`, the guide's own line with
- *   its `true` (raw output) left off. WL runs on PHP; this is the prime suspect.
- * - `sha512`: base64 of a raw HMAC-SHA512.
+ * THE V1 RISK: V1 is signed over a body WE REBUILD (parsed, `meta_data` removed,
+ * re-encoded as PHP would), not over the bytes we receive. Where JavaScript and
+ * PHP encode a value differently - a float such as `1.0`, which PHP writes and
+ * JSON.parse turns into `1`; an object with numeric keys - the rebuild differs
+ * and a genuine delivery is refused (401, so WL retries, and
+ * `wl_webhook_rejected` shows it). Switching to V2 removes the risk.
  *
- * Which body is signed is also unknown: the deliveries seen carry
- * `meta_data.version "1"`, and V1 signed the body WITHOUT `meta_data`.
- *
- * So the documented scheme is tried first, then each 64-byte candidate over the
- * whole body and the V1 bodies. Accepting any of them is safe: every one is an
- * HMAC under OUR key, which nobody without it can produce. The route logs which
- * one matched; once that is known, narrow this list to it.
+ * Both are HMACs under OUR key: nobody without it can produce either.
  */
-export type WlSignatureScheme =
-  | 'sha256/whole'
-  | `${'sha256-hex-text' | 'sha512'}/${'whole' | 'without-meta' | 'without-meta-php'}`;
+export type WlSignatureScheme = 'sha256/whole' | 'sha256-hex-text/without-meta-php';
 
 export function wlSignatureScheme(
   rawBody: Uint8Array,
@@ -61,27 +63,16 @@ export function wlSignatureScheme(
   // an empty or missing header.
   const documented = createHmac('sha256', secret).update(rawBody).digest('base64');
   if (secretMatches(sig, documented)) return 'sha256/whole';
-  // The candidates all make 88 characters; anything else cannot be one of them,
-  // so a wrong 44-character signature costs no more than before.
+  // V1's header is always 88 characters; anything else cannot be V1, so a wrong
+  // 44-character signature costs no parse.
   if (sig?.length !== 88) return null;
 
-  const { withoutMeta, withoutMetaPhp } = v1Bodies(rawBody);
-  const bodies = [
-    ['whole', rawBody],
-    ['without-meta', withoutMeta],
-    ['without-meta-php', withoutMetaPhp],
-  ] as const;
-  for (const [name, body] of bodies) {
-    if (body === null) continue;
-    const hexText = createHmac('sha256', secret).update(body).digest('hex');
-    if (secretMatches(sig, Buffer.from(hexText).toString('base64'))) {
-      return `sha256-hex-text/${name}`;
-    }
-    if (secretMatches(sig, createHmac('sha512', secret).update(body).digest('base64'))) {
-      return `sha512/${name}`;
-    }
-  }
-  return null;
+  const { withoutMetaPhp } = v1Bodies(rawBody);
+  if (withoutMetaPhp === null) return null;
+  const hexText = createHmac('sha256', secret).update(withoutMetaPhp).digest('hex');
+  return secretMatches(sig, Buffer.from(hexText).toString('base64'))
+    ? 'sha256-hex-text/without-meta-php'
+    : null;
 }
 
 /** The body as V1 signed it (no `meta_data`), plain and as PHP writes JSON. */

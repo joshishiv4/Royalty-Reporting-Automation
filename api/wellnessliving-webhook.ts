@@ -6,16 +6,28 @@ import {
   summariseWlDelivery,
   wlSignatureScheme,
 } from '../src/http/wl-webhook.js';
-import { createLogger } from '../src/logging/logger.js';
-import { credentialValues } from '../src/logging/redact.js';
+import { createLogger, type Logger } from '../src/logging/logger.js';
+import { credentialValues, scrubMessage } from '../src/logging/redact.js';
+import { SupabaseClient } from '../src/supabase/client.js';
+import { missingSignoffSettings } from '../src/sync/lesson-signoff.js';
+import {
+  type AppointmentEventResult,
+  type AppointmentRef,
+  appointmentEventDepsFor,
+  appointmentRef,
+  processAppointmentEvent,
+  WL_APPOINTMENT_TOPIC,
+} from '../src/sync/wl-appointment-event.js';
 
 /**
- * WellnessLiving's webhook (task 041). STAGE 1: LISTEN AND LOG ONLY.
+ * WellnessLiving's webhook (task 041).
  *
- * Nothing here writes to the database or sends anything. It exists to learn,
- * from real deliveries, what the webhook carries before any matching is written
- * against a guess: the topic of a visit status change, whether appointments fire
- * at all, which ids the body holds, and that the subscription is V2.
+ * STAGE 1, LISTEN: verify the signature and log what arrived. STAGE 2, ACT: an
+ * appointment delivery for our business re-reads that visit from WL and, if it
+ * is an attended sign-off lesson, sends the sign-off email at once instead of at
+ * the next hourly pass. The work is src/sync/wl-appointment-event.ts; this file
+ * is the door. The hourly sync stays the backstop: anything not done here - a
+ * visit not stored yet, a busy lock, a failure - it does at its next run.
  *
  * HOW A DELIVERY GETS HERE. The URL WellnessLiving holds is the student portal's
  * root (`spin-dj-pathways`). Its proxy.ts passes a `POST /` from
@@ -26,18 +38,20 @@ import { credentialValues } from '../src/logging/redact.js';
  * backoff for up to 3 days, and stops on a 2xx. So: a bad or missing signature,
  * or no key configured, answers 401 and the delivery comes back later; only a
  * verified delivery is answered 200. A refusal is logged as `wl_webhook_rejected`
- * with a diagnosis (which alternative signing scheme, if any, would have matched)
- * so a wrong key can be told apart from WL signing differently.
+ * with a diagnosis. The work runs AFTER the 200, so its outcome never changes
+ * the answer: a failure there is the hourly sync's to recover, not WL's to retry.
  *
  * WEB-STANDARD HANDLER, NOT (req, res), for the raw body: the signature is over
  * the exact bytes, and a parsed body serialised again would not match. The body
  * is read once, as bytes, verified, and only then parsed.
  *
- * ANSWERS AT ONCE. WellnessLiving times out after 5 seconds; the log line is
- * written under Vercel's waitUntil, after the answer.
+ * ANSWERS AT ONCE. WellnessLiving times out after 5 seconds; logging and the
+ * work run under Vercel's waitUntil, after the answer.
  *
  * Requires: WL_WEBHOOK_KEY (the webhook_key WellnessLiving issued). Unset = 401
- * to everyone, the same answer as a wrong signature.
+ * to everyone, the same answer as a wrong signature. Acting also needs the
+ * sign-off settings (SIGNOFF_*, JOTFORM_*, SMTP_*) on Vercel; without them a
+ * delivery is logged `wl_webhook_not_acted` and left to the hourly sync.
  */
 
 export interface WlWebhookRouteDeps {
@@ -45,6 +59,8 @@ export interface WlWebhookRouteDeps {
   readonly loadConfig: () => Promise<AppConfig>;
   /** Where log lines go; the logger's default (stderr, which Vercel keeps) when absent. */
   readonly write?: (line: string) => void;
+  /** Stage 2's work for one appointment delivery. The real one when absent. */
+  readonly act?: (config: AppConfig, ref: AppointmentRef) => Promise<AppointmentEventResult>;
 }
 
 const json = (status: number, body: unknown): Response =>
@@ -53,7 +69,14 @@ const json = (status: number, body: unknown): Response =>
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
 
+const realAct = (config: AppConfig, ref: AppointmentRef): Promise<AppointmentEventResult> =>
+  processAppointmentEvent(
+    appointmentEventDepsFor(config, new SupabaseClient(config.supabase)),
+    ref,
+  );
+
 export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
+  const act = deps.act ?? realAct;
   return async function POST(request: Request): Promise<Response> {
     const key = process.env.WL_WEBHOOK_KEY;
     const rawBody = new Uint8Array(await request.arrayBuffer());
@@ -61,17 +84,12 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
     const headers = request.headers;
     const presented = headers.get('x-signature-256');
 
-    /** One line, written after the answer, never costing it. */
-    const logLater = (
-      level: 'info' | 'warn',
-      message: string,
-      fields: Record<string, unknown>,
-    ): void => {
+    /** Work written after the answer, never costing it. */
+    const later = (work: (log: Logger, config: AppConfig | null) => Promise<void> | void): void => {
       deps.waitUntil(
         (async () => {
-          // Config is wanted only to say whether the delivery is for OUR business,
-          // and for the credential list to redact. A config that cannot be read
-          // must not cost the log line - that line is the whole point of stage 1.
+          // A config that cannot be read must not cost the log line: it is the
+          // only record that a delivery arrived. Acting does need it.
           let config: AppConfig | null = null;
           try {
             config = await deps.loadConfig();
@@ -86,12 +104,7 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
             ],
             ...(deps.write === undefined ? {} : { write: deps.write }),
           });
-          log[level](message, {
-            stage: 'listen-only',
-            configRead: config !== null,
-            ...fields,
-            ...summariseWlDelivery(headers, rawBody, config?.wl.kBusiness ?? null),
-          });
+          await work(log, config);
         })(),
       );
     };
@@ -102,17 +115,56 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
       // after deploy and the log said nothing, so "wrong key" could not be told
       // apart from "WL signs differently". The diagnosis carries booleans and
       // lengths only. The answer is still 401, so WL retries.
-      logLater('warn', 'wl_webhook_rejected', {
-        userAgentIsWl: /^wellnessliving\.webhook/i.test(headers.get('user-agent')?.trim() ?? ''),
-        ...diagnoseWlRejection(rawBody, presented, key),
+      later((log, config) => {
+        log.warn('wl_webhook_rejected', {
+          configRead: config !== null,
+          userAgentIsWl: /^wellnessliving\.webhook/i.test(headers.get('user-agent')?.trim() ?? ''),
+          ...diagnoseWlRejection(rawBody, presented, key),
+          ...summariseWlDelivery(headers, rawBody, config?.wl.kBusiness ?? null),
+        });
       });
       return json(401, { error: 'unauthorized' });
     }
 
-    // WHICH scheme matched (30 Nov 2026): WL's real signatures do not follow its
-    // guide, so several candidates are accepted. This field says which one WL
-    // uses, and then the list in wlSignatureScheme is narrowed to it.
-    logLater('info', 'wl_webhook_received', { scheme });
+    later(async (log, config) => {
+      const summary = summariseWlDelivery(headers, rawBody, config?.wl.kBusiness ?? null);
+      // WHICH scheme matched: today WL signs V1 (`sha256-hex-text/without-meta-php`,
+      // measured 30 Nov 2026), not the V2 its guide describes. A `sha256/whole`
+      // here means the subscription has moved to V2.
+      log.info('wl_webhook_received', { configRead: config !== null, scheme, ...summary });
+
+      // Stage 2 acts on ONE topic, for OUR business only. Anything else has been
+      // acknowledged (200) and logged above, and that is all it gets.
+      if (summary.topic !== WL_APPOINTMENT_TOPIC || summary.business !== 'ours') return;
+      const ref = appointmentRef(rawBody);
+      if (ref === null || config === null) {
+        log.warn('wl_webhook_not_acted', {
+          reason: config === null ? 'config-unreadable' : 'no-appointment-ids',
+        });
+        return;
+      }
+      const missing = missingSignoffSettings(config);
+      if (missing.length > 0) {
+        // Key NAMES only. The hourly sync sends the lesson once they are set.
+        log.warn('wl_webhook_not_acted', { reason: 'signoff-not-configured', missing });
+        return;
+      }
+      try {
+        const result = await act(config, ref);
+        log.info('wl_webhook_acted', {
+          kAppointment: ref.kAppointment,
+          uid: ref.uid,
+          result,
+        });
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : 'unknown error';
+        log.error('wl_webhook_act_failed', {
+          kAppointment: ref.kAppointment,
+          uid: ref.uid,
+          error: scrubMessage(message, config),
+        });
+      }
+    });
     return json(200, { ok: true });
   };
 }

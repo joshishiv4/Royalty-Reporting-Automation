@@ -103,11 +103,12 @@ describe('wlSignatureMatches - base64 HMAC-SHA256 over the raw bytes', () => {
 });
 
 /**
- * 30 Nov 2026: WL's real signatures are 88 base64 characters, not the guide's 44.
- * Each 64-byte candidate is accepted, over the whole body and the V1 bodies, and
- * the route logs which one matched.
+ * What WL really sends (measured 30 Nov 2026): V1, base64 of the HEX TEXT of
+ * HMAC-SHA256, over the body without `meta_data` as PHP's json_encode writes it.
+ * That and the guide's V2 scheme are the only two accepted; the other five
+ * candidates tried to find it were dropped.
  */
-describe("wlSignatureScheme - WL's real 88-character signatures", () => {
+describe("wlSignatureScheme - WL's real V1 signature, and the guide's V2", () => {
   const bytes = new TextEncoder().encode(RAW);
   const parsed = JSON.parse(RAW) as Record<string, unknown>;
   const rest = { ...parsed };
@@ -121,48 +122,61 @@ describe("wlSignatureScheme - WL's real 88-character signatures", () => {
   const sha512 = (body: string, key = KEY) =>
     createHmac('sha512', key).update(body).digest('base64');
 
-  it('the documented scheme is still accepted, and named', () => {
+  it("the guide's V2 scheme is accepted, and named", () => {
     expect(wlSignatureScheme(bytes, sign(RAW), KEY)).toBe('sha256/whole');
   });
 
-  it('both candidates are 88 characters, like the real header', () => {
-    expect(hexText(RAW)).toHaveLength(88);
-    expect(sha512(RAW)).toHaveLength(88);
+  it("WL's real V1 scheme is accepted, named, and 88 characters like the real header", () => {
+    expect(v1Php).not.toBe(v1);
+    expect(hexText(v1Php)).toHaveLength(88);
+    expect(wlSignatureScheme(bytes, hexText(v1Php), KEY)).toBe('sha256-hex-text/without-meta-php');
+    expect(wlSignatureMatches(bytes, hexText(v1Php), KEY)).toBe(true);
+  });
+
+  // PHP's json_encode writes é as é; the rebuild must too.
+  it('V1 over non-ASCII text is accepted', () => {
+    const body = '{"meta_data":{"version":"1"},"text_note":"café"}';
+    const sig = hexText('{"text_note":"caf\\u00e9"}');
+    expect(wlSignatureScheme(new TextEncoder().encode(body), sig, KEY)).toBe(
+      'sha256-hex-text/without-meta-php',
+    );
   });
 
   it.each([
-    ['sha256-hex-text/whole', () => hexText(RAW)],
-    ['sha256-hex-text/without-meta', () => hexText(v1)],
-    ['sha256-hex-text/without-meta-php', () => hexText(v1Php)],
-    ['sha512/whole', () => sha512(RAW)],
-    ['sha512/without-meta', () => sha512(v1)],
-    ['sha512/without-meta-php', () => sha512(v1Php)],
-  ])('%s is accepted and named', (scheme, sig) => {
-    expect(wlSignatureScheme(bytes, sig(), KEY)).toBe(scheme);
-    expect(wlSignatureMatches(bytes, sig(), KEY)).toBe(true);
+    ['hex text over the whole body', () => hexText(RAW)],
+    ['hex text over the V1 body, not PHP-encoded', () => hexText(v1)],
+    ['SHA-512 over the whole body', () => sha512(RAW)],
+    ['SHA-512 over the V1 body', () => sha512(v1)],
+    ['SHA-512 over the PHP-encoded V1 body', () => sha512(v1Php)],
+  ])('a dropped candidate is refused: %s', (_name, sig) => {
+    expect(sig()).toHaveLength(88);
+    expect(wlSignatureScheme(bytes, sig(), KEY)).toBeNull();
   });
 
-  it('every candidate under the wrong key is refused', () => {
-    for (const sig of [hexText(RAW, 'nope-0000'), sha512(RAW, 'nope-0000'), hexText(v1, 'x')]) {
-      expect(wlSignatureScheme(bytes, sig, KEY)).toBeNull();
-    }
-  });
-
-  it('a candidate over a changed body is refused', () => {
+  it('V1 under the wrong key, or over a changed body, is refused', () => {
+    expect(wlSignatureScheme(bytes, hexText(v1Php, 'nope-0000'), KEY)).toBeNull();
     const changed = new TextEncoder().encode(RAW.replace('0012345', '0012346'));
-    expect(wlSignatureScheme(changed, hexText(RAW), KEY)).toBeNull();
-    expect(wlSignatureScheme(changed, sha512(RAW), KEY)).toBeNull();
+    expect(wlSignatureScheme(changed, hexText(v1Php), KEY)).toBeNull();
   });
 
-  it('the route answers 200 to a hex-text signature and logs the scheme', async () => {
+  // The known V1 gap, pinned so it is not forgotten: PHP writes a float as 1.0,
+  // JSON.parse reads it as 1, and the rebuilt body no longer matches. Switching
+  // the subscription to V2 is the fix; until then such a delivery is a 401.
+  it('V1 cannot rebuild a float PHP wrote as 1.0 - a known gap, refused', () => {
+    const body = '{"meta_data":{"version":"1"},"m_amount":1.0}';
+    const sig = hexText('{"m_amount":1.0}');
+    expect(wlSignatureScheme(new TextEncoder().encode(body), sig, KEY)).toBeNull();
+  });
+
+  it('the route answers 200 to a V1 signature and logs the scheme', async () => {
     vi.stubEnv('WL_WEBHOOK_KEY', KEY);
     const r = route();
-    const res = await r.POST(delivery(RAW, { 'x-signature-256': hexText(RAW) }));
+    const res = await r.POST(delivery(RAW, { 'x-signature-256': hexText(v1Php) }));
     expect(res.status).toBe(200);
     await Promise.all(r.started);
     expect(JSON.parse(r.logged[0] ?? '')).toMatchObject({
       msg: 'wl_webhook_received',
-      scheme: 'sha256-hex-text/whole',
+      scheme: 'sha256-hex-text/without-meta-php',
     });
   });
 
@@ -273,7 +287,6 @@ describe('/api/wellnessliving-webhook - the door', () => {
     const line = r.logged[0] ?? '';
     expect(JSON.parse(line)).toMatchObject({
       msg: 'wl_webhook_received',
-      stage: 'listen-only',
       scheme: 'sha256/whole',
       topic: 'schedule.visit',
       business: 'ours',
@@ -443,5 +456,107 @@ describe('diagnoseWlRejection - which alternative scheme would have matched', ()
       signature: { present: false, length: 0, shape: 'none', decoded: null },
       wouldMatch: null,
     });
+  });
+});
+
+/**
+ * Stage 2's door: which deliveries are acted on, and what is logged. The work
+ * itself is tests/wl-appointment-event.test.ts; here it is a fake.
+ */
+describe('/api/wellnessliving-webhook - stage 2, acting on an appointment', () => {
+  const TOPIC = 'client.appointment.schedule.updated';
+  const BODY =
+    '{"meta_data":{"version":"2"},"k_appointment":"138943014","uid":"38395038",' +
+    '"client":{"s_first_name":"Pat"}}';
+  const READY = {
+    ...CONFIG,
+    signoff: {
+      to: 'admin@example.test',
+      startDate: '2026-11-24',
+      classes: ['Music For Everyone'],
+      formHost: 'form.example.test',
+      formId: '42',
+      drive: {},
+    },
+    smtp: { host: 'smtp.example.test' },
+  } as unknown as AppConfig;
+
+  const appointment = (headers: Record<string, string> = {}) =>
+    delivery(BODY, { 'x-topic': TOPIC, ...headers });
+
+  function acting(
+    act: WlWebhookRouteDeps['act'] = () =>
+      Promise.resolve({ kind: 'signoff', result: { kind: 'sent' } } as const),
+    config: AppConfig = READY,
+  ) {
+    const calls: unknown[] = [];
+    const r = route({
+      loadConfig: () => Promise.resolve(config),
+      act: (c, ref) => {
+        calls.push(ref);
+        return act(c, ref);
+      },
+    });
+    return { ...r, calls };
+  }
+
+  const lines = (logged: string[]) => logged.map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  it('acts on an appointment for our business, after the 200, and logs the outcome', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = acting();
+    const res = await r.POST(appointment());
+    expect(res.status).toBe(200);
+    await Promise.all(r.started);
+    expect(r.calls).toEqual([{ kAppointment: '138943014', uid: '38395038' }]);
+    expect(lines(r.logged)).toMatchObject([
+      { msg: 'wl_webhook_received' },
+      { msg: 'wl_webhook_acted', kAppointment: '138943014', result: { kind: 'signoff' } },
+    ]);
+    // The client's name is in the body; it never reaches a log line.
+    expect(r.logged.join('\n')).not.toContain('Pat');
+  });
+
+  it('does not act on another topic, or for another business', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    for (const headers of [{ 'x-topic': 'client.create' }, { 'x-business_id': '999999' }]) {
+      const r = acting();
+      expect((await r.POST(appointment(headers))).status).toBe(200);
+      await Promise.all(r.started);
+      expect(r.calls, JSON.stringify(headers)).toEqual([]);
+    }
+  });
+
+  it('never acts on a refused delivery', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = acting();
+    expect((await r.POST(appointment({ 'x-signature-256': sign(BODY, 'nope-0000') }))).status).toBe(
+      401,
+    );
+    await Promise.all(r.started);
+    expect(r.calls).toEqual([]);
+  });
+
+  it('without the sign-off settings: not acted, and the missing NAMES logged', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = acting(undefined, { ...READY, smtp: { host: null } } as unknown as AppConfig);
+    expect((await r.POST(appointment())).status).toBe(200);
+    await Promise.all(r.started);
+    expect(r.calls).toEqual([]);
+    expect(lines(r.logged)[1]).toMatchObject({
+      msg: 'wl_webhook_not_acted',
+      reason: 'signoff-not-configured',
+    });
+    expect(lines(r.logged)[1]?.missing).toContain('SMTP_HOST');
+  });
+
+  // The answer was already 200: a failure is logged for the hourly sync to cover.
+  it('a failure in the work is logged, scrubbed of credentials, and the answer stays 200', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = acting(() => Promise.reject(new Error(`WL said no to ${CLIENT_SECRET}`)));
+    expect((await r.POST(appointment())).status).toBe(200);
+    await Promise.all(r.started);
+    expect(lines(r.logged)[1]).toMatchObject({ msg: 'wl_webhook_act_failed' });
+    expect(r.logged.join('\n')).not.toContain(CLIENT_SECRET);
   });
 });
