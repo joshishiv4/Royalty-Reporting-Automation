@@ -765,9 +765,32 @@ correctly. The header is **88 base64 characters**; the guide's scheme makes **44
 bytes). 88 is 64 bytes: either base64 of the **hex text** of an HMAC-SHA256 (PHP's
 `base64_encode(hash_hmac('sha256', …))` without its `true` flag; WL runs on PHP) or a
 raw HMAC-SHA512. Note also `version "1"`: these retries may be signed over the V1 body.
-The check now accepts each candidate, over the whole and the V1 bodies, and
-`wl_webhook_received` logs `scheme` = which one matched. **Write the matched scheme here
-when the first one is accepted, then narrow `wlSignatureScheme` to it.**
+The check then accepted six candidates (hex text or SHA-512, over the whole body, the V1
+body, or the V1 body PHP-encoded) and logged which one matched.
+
+**SETTLED, measured 30 Nov 2026 13:49 UTC: how WL really signs.** Real deliveries were
+accepted with `scheme: "sha256-hex-text/without-meta-php"`:
+
+- **Our subscription is V1**, not the V2 the guide describes (`meta_data.version "1"`).
+- **The digest:** `base64( hex( HMAC-SHA256(webhook_key, body) ) )` — base64 of the
+  64-character hex **text**, so the header is 88 characters. PHP's
+  `base64_encode(hash_hmac('sha256', $body, $key))`, i.e. the guide's own line without
+  `true`.
+- **The body signed:** the delivery **without `meta_data`**, encoded as PHP's
+  `json_encode` writes it by default (`\/` for `/`, `\uXXXX` for non-ASCII). Not the bytes
+  received: we rebuild it.
+- **The risk this leaves:** where PHP and JavaScript encode a value differently — a float
+  PHP writes as `1.0` (JSON.parse reads `1`), numeric object keys — the rebuild differs
+  and a genuine delivery is refused. It would show as `wl_webhook_rejected` with
+  `userAgentIsWl: true`. Asking WL to switch the subscription to **V2** removes it; the
+  check still accepts V2 (`sha256/whole`) so that switch needs no code change.
+- **Appointments do fire here.** Topic `client.appointment.schedule.updated`, carrying
+  `k_appointment`, `uid`, `a_staff.0.k_staff`, `is_checkin`, `status`,
+  `a_appointment_visit_info.id_visit`, `dt_date_local` and the client block. The first
+  ones seen were WL's held retries from 27 Nov.
+
+`wlSignatureScheme` now accepts exactly these two schemes; the other five candidates are
+gone.
 
 **A sync gap, found and not yet explained.** For uid `34064623`, October 2026:
 WL's Attendance History shows 12 attended appointments, this database held 11.

@@ -283,13 +283,8 @@ export async function lessonSignoffCandidates(
   signoff: SignoffConfig,
 ): Promise<string[]> {
   if (signoff.startDate === null) return [];
-  const groupRows = await db.select<{ k_member_group: string }>(
-    'member_group',
-    `k_business=eq.${kBusiness}&title=eq.${encodeURIComponent(signoff.eligibleGroup)}` +
-      `&select=k_member_group&limit=1`,
-  );
-  const groupKey = groupRows[0]?.k_member_group;
-  if (groupKey === undefined) return [];
+  const groupKey = await eligibleGroupKey(db, kBusiness, signoff);
+  if (groupKey === null) return [];
 
   const members = await db.selectAll<{ uid: string }>(
     'member_group_member',
@@ -328,14 +323,94 @@ export async function lessonSignoffCandidates(
   const out = new Set<string>();
   for (const a of mine) {
     if (done.has(a.k_visit)) continue;
-    const s = sessions.get(sessionKey(a.k_period, a.dt_start_utc));
-    if (s === undefined || s.text_title === null || s.dtl_start_local === null) continue;
-    const date = localDate(s.dtl_start_local);
-    if (date === null || date < signoff.startDate) continue;
-    if (!isSignoffClass(s.text_title, signoff.classes)) continue;
+    if (!sessionQualifies(sessions.get(sessionKey(a.k_period, a.dt_start_utc)), signoff)) continue;
     out.add(a.k_visit);
   }
   return [...out];
+}
+
+/** The eligible group's key (SIGNOFF_GROUP, "SDC Clients"), or null when not stored. */
+async function eligibleGroupKey(
+  db: SupabaseClient,
+  kBusiness: string,
+  signoff: SignoffConfig,
+): Promise<string | null> {
+  const groupRows = await db.select<{ k_member_group: string }>(
+    'member_group',
+    `k_business=eq.${kBusiness}&title=eq.${encodeURIComponent(signoff.eligibleGroup)}` +
+      `&select=k_member_group&limit=1`,
+  );
+  return groupRows[0]?.k_member_group ?? null;
+}
+
+/**
+ * THE DATE AND CLASS RULES, WRITTEN ONCE. Both the hourly pass
+ * (lessonSignoffCandidates) and the WellnessLiving webhook (isSignoffCandidate)
+ * decide through this, so the two paths cannot drift apart (task 041, trap 1).
+ * The start date is judged on the LOCAL lesson date.
+ */
+function sessionQualifies(s: SessionRow | undefined, signoff: SignoffConfig): boolean {
+  if (signoff.startDate === null) return false;
+  if (s === undefined || s.text_title === null || s.dtl_start_local === null) return false;
+  const date = localDate(s.dtl_start_local);
+  if (date === null || date < signoff.startDate) return false;
+  return isSignoffClass(s.text_title, signoff.classes);
+}
+
+/**
+ * Does ONE visit need a sign-off? The same answer lessonSignoffCandidates would
+ * give for it - attended, an eligible-group member's, on or after the start date,
+ * a sign-off class, not already sent or signed - for one k_visit instead of the
+ * whole business.
+ *
+ * WHY IT EXISTS (task 041, trap 1). processLessonSignoff checks only "not already
+ * sent" and "attended". The group, class and start-date rules live in the
+ * candidate query. The WellnessLiving webhook sends one visit at a time, and
+ * calling processLessonSignoff alone would email a form for a non-SDC student,
+ * an excluded class or an old lesson. It must ask this first.
+ */
+export async function isSignoffCandidate(
+  db: SupabaseClient,
+  kBusiness: string,
+  signoff: SignoffConfig,
+  kVisit: string,
+): Promise<boolean> {
+  if (signoff.startDate === null) return false;
+
+  const attendance = await db.select<AttendanceRef & { id_visit: string | null }>(
+    'attendance',
+    `k_business=eq.${kBusiness}&k_visit=eq.${kVisit}` +
+      `&select=k_visit,uid,k_period,dt_start_utc,id_visit&limit=1`,
+  );
+  const a = attendance[0];
+  if (a === undefined || a.id_visit !== ID_VISIT_ATTENDED) return false;
+
+  const groupKey = await eligibleGroupKey(db, kBusiness, signoff);
+  if (groupKey === null) return false;
+  // Checked in code as well as in the query: the row must be THIS group's.
+  const membership = await db.select<{ k_member_group: string }>(
+    'member_group_member',
+    `k_member_group=eq.${groupKey}&uid=eq.${a.uid}&select=k_member_group&limit=1`,
+  );
+  if (!membership.some((m) => m.k_member_group === groupKey)) return false;
+
+  const existing = await db.select<{ status: string }>(
+    'lesson_signoff',
+    `k_visit=eq.${kVisit}&select=status&limit=1`,
+  );
+  const status = existing[0]?.status;
+  if (status === 'sent' || status === 'signed') return false;
+
+  const sessions = await db.select<SessionRow>(
+    'session',
+    `k_period=eq.${a.k_period}&dt_start_utc=eq.${encodeURIComponent(a.dt_start_utc)}` +
+      `&select=k_period,dt_start_utc,text_title,dtl_start_local&limit=1`,
+  );
+  const want = sessionKey(a.k_period, a.dt_start_utc);
+  return sessionQualifies(
+    sessions.find((s) => sessionKey(s.k_period, s.dt_start_utc) === want),
+    signoff,
+  );
 }
 
 export type SignoffResult =
