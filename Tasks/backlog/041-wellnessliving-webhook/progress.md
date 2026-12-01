@@ -130,3 +130,20 @@ None for stage 1. Stage 2 waits on stage 1's answer: do `Schedule` events fire f
   removed, each now pinned as refused. Known gap pinned by a test: a float PHP writes
   as `1.0` cannot be rebuilt, so such a delivery is refused; V2 removes the gap.
   9 mutations caught. **Stage 1 done once deployed. Next: stage 2.**
+- 1 Dec, STAGE 2 written (`features/HRRAFEBAV-175`, approved plan): new
+  `src/sync/wl-appointment-event.ts`. A `client.appointment.schedule.updated`
+  delivery for our business: attendance found by `k_period = k_appointment` + `uid`
+  (deliveries carry no `k_visit`; for an appointment the period key IS the
+  appointment key, which settles trap 3 without `/v1/visit/status`); the visit
+  re-read by `/v1/schedule/page/element` and written by `writeClientSession`, the
+  hourly writer, because the body can be days stale (the first deliveries were
+  generated 27 Nov, received 30 Nov); attended + `isSignoffCandidate` →
+  `processLessonSignoff` under the `lesson_signoff_sync` job lock (60 s lease).
+- Trap 1: eligibility extracted in `lesson-signoff.ts` (`sessionQualifies`,
+  `eligibleGroupKey`), used by both `lessonSignoffCandidates` and the new
+  per-visit `isSignoffCandidate`. Trap 2: the job lock. Trap 3: see above.
+- Tests: 13 in `tests/wl-appointment-event.test.ts` (in-memory database, the real
+  code path end to end) + 5 route tests. 14 deliberate breakages caught.
+- NOT yet measured: whether marking an appointment attended fires a delivery. The
+  live acceptance test (RUNBOOK) answers it. Needs the sign-off + SMTP settings on
+  Vercel first.

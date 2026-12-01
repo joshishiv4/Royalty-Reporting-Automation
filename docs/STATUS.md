@@ -1015,7 +1015,18 @@ text of HMAC-SHA256 over the body without `meta_data`, PHP-encoded. Appointments
 that scheme and the guide's V2, the other five candidates removed; 9 mutations caught.
 **Known risk:** V1 is checked against a rebuilt body, so a value PHP encodes differently
 (a float like `1.0`) would refuse a genuine delivery; asking WL to move the subscription
-to V2 removes it. **Still open:** stage 2 (acting on deliveries), not started.
+to V2 removes it.
+
+**Stage 2 (act) — written 1 Dec 2026, not deployed, not measured live.** An appointment
+delivery for our business finds the stored visit (`k_appointment` + `uid`), re-reads it
+from WL with the hourly writer, and if it is attended and passes `isSignoffCandidate` (the
+hourly pass's rules, now shared, task 041 trap 1) sends the sign-off under the
+`lesson_signoff_sync` lock (trap 2). The body is used for its two ids only: retries can be
+days stale. 18 new tests; 14 deliberate breakages caught. **Not yet known:** whether
+marking an appointment attended fires a delivery at all (the deliveries seen were retries
+of older changes) — the first live test answers it. **Needs on Vercel:** the sign-off and
+SMTP settings (RUNBOOK). **Not covered:** an appointment booked and attended between two
+syncs (left to the hourly sync), and classes (topic not seen yet).
 
 New Vercel route `api/wellnessliving-webhook.ts` and `src/http/wl-webhook.ts`. WL posts to
 the student portal's root (the URL it holds, unchanged); the portal's `proxy.ts` relays the

@@ -243,12 +243,34 @@ file one. The key is still redacted from every line the route itself logs.
 lock, whose row the hourly pass creates on its first run. Until that has run once, the
 webhook signs but leaves the filing to the hourly pass.
 
-#### WellnessLiving webhook (task 041, stage 1: listen and log only)
+#### WellnessLiving webhook (task 041)
 
 WellnessLiving posts to the URL it holds, the student portal's root. The portal's
 `proxy.ts` relays that POST, raw and unchanged, to `/api/wellnessliving-webhook` here, which
-checks the signature and writes one log line. **Nothing is written to the database and
-nothing is sent** — stage 1 only learns what the webhook carries.
+checks the signature and writes one log line. **Stage 2:** an appointment delivery
+(`client.appointment.schedule.updated`) for our business re-reads that visit from WL, stores
+it, and if it is an attended sign-off lesson sends the sign-off email at once. The hourly
+sync stays the backstop for anything the webhook does not finish.
+
+**Stage 2 needs the sign-off settings on THIS Vercel project:** `SIGNOFF_TO`,
+`SIGNOFF_START_DATE`, `SIGNOFF_CLASSES` (or its default), `JOTFORM_FORM_HOST`,
+`JOTFORM_FORM_ID` and the `SMTP_*` settings, plus the WL API credentials it already uses.
+Without them a delivery is logged `wl_webhook_not_acted` with
+`reason: "signoff-not-configured"` and the **names** of what is missing; nothing breaks,
+the hourly sync sends the lesson as before.
+
+**Reading stage 2's log lines:**
+
+| Line                                                                       | Meaning                                                                                                            |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `wl_webhook_acted`, `result.kind: "signoff"`, `result.result.kind: "sent"` | The sign-off email went out from the webhook.                                                                      |
+| `… "signoff"`, `result.result.kind: "skipped"`                             | Recorded as skipped (no FI, two FIs, missing detail) — the same as the hourly pass would.                          |
+| `wl_webhook_acted`, `result.kind: "not-attended"`                          | WL does not say attended now (`idVisit` is WL's code). Normal for bookings, reschedules and cancellations.         |
+| `wl_webhook_acted`, `result.kind: "not-eligible"`                          | Attended, but not a sign-off lesson (not SDC, excluded class, before the start date) or its form was already sent. |
+| `wl_webhook_acted`, `result.kind: "not-stored-yet"`                        | Booked and attended between two syncs. The hourly sync stores it and sends the form.                               |
+| `wl_webhook_acted`, `result.kind: "lock-busy"`                             | The hourly sign-off pass was running; it sends this lesson itself.                                                 |
+| `wl_webhook_not_acted`                                                     | Settings missing, config unreadable, or no ids in the body. Left to the hourly sync.                               |
+| `wl_webhook_act_failed`                                                    | A WL or database call failed. Left to the hourly sync; look at `error` if it repeats.                              |
 
 | Variable               | Where                           | Kind          | Owner / source                                                                                         |
 | ---------------------- | ------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------ |

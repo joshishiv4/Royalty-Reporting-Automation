@@ -287,7 +287,6 @@ describe('/api/wellnessliving-webhook - the door', () => {
     const line = r.logged[0] ?? '';
     expect(JSON.parse(line)).toMatchObject({
       msg: 'wl_webhook_received',
-      stage: 'listen-only',
       scheme: 'sha256/whole',
       topic: 'schedule.visit',
       business: 'ours',
@@ -457,5 +456,107 @@ describe('diagnoseWlRejection - which alternative scheme would have matched', ()
       signature: { present: false, length: 0, shape: 'none', decoded: null },
       wouldMatch: null,
     });
+  });
+});
+
+/**
+ * Stage 2's door: which deliveries are acted on, and what is logged. The work
+ * itself is tests/wl-appointment-event.test.ts; here it is a fake.
+ */
+describe('/api/wellnessliving-webhook - stage 2, acting on an appointment', () => {
+  const TOPIC = 'client.appointment.schedule.updated';
+  const BODY =
+    '{"meta_data":{"version":"2"},"k_appointment":"138943014","uid":"38395038",' +
+    '"client":{"s_first_name":"Pat"}}';
+  const READY = {
+    ...CONFIG,
+    signoff: {
+      to: 'admin@example.test',
+      startDate: '2026-11-24',
+      classes: ['Music For Everyone'],
+      formHost: 'form.example.test',
+      formId: '42',
+      drive: {},
+    },
+    smtp: { host: 'smtp.example.test' },
+  } as unknown as AppConfig;
+
+  const appointment = (headers: Record<string, string> = {}) =>
+    delivery(BODY, { 'x-topic': TOPIC, ...headers });
+
+  function acting(
+    act: WlWebhookRouteDeps['act'] = () =>
+      Promise.resolve({ kind: 'signoff', result: { kind: 'sent' } } as const),
+    config: AppConfig = READY,
+  ) {
+    const calls: unknown[] = [];
+    const r = route({
+      loadConfig: () => Promise.resolve(config),
+      act: (c, ref) => {
+        calls.push(ref);
+        return act(c, ref);
+      },
+    });
+    return { ...r, calls };
+  }
+
+  const lines = (logged: string[]) => logged.map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  it('acts on an appointment for our business, after the 200, and logs the outcome', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = acting();
+    const res = await r.POST(appointment());
+    expect(res.status).toBe(200);
+    await Promise.all(r.started);
+    expect(r.calls).toEqual([{ kAppointment: '138943014', uid: '38395038' }]);
+    expect(lines(r.logged)).toMatchObject([
+      { msg: 'wl_webhook_received' },
+      { msg: 'wl_webhook_acted', kAppointment: '138943014', result: { kind: 'signoff' } },
+    ]);
+    // The client's name is in the body; it never reaches a log line.
+    expect(r.logged.join('\n')).not.toContain('Pat');
+  });
+
+  it('does not act on another topic, or for another business', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    for (const headers of [{ 'x-topic': 'client.create' }, { 'x-business_id': '999999' }]) {
+      const r = acting();
+      expect((await r.POST(appointment(headers))).status).toBe(200);
+      await Promise.all(r.started);
+      expect(r.calls, JSON.stringify(headers)).toEqual([]);
+    }
+  });
+
+  it('never acts on a refused delivery', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = acting();
+    expect((await r.POST(appointment({ 'x-signature-256': sign(BODY, 'nope-0000') }))).status).toBe(
+      401,
+    );
+    await Promise.all(r.started);
+    expect(r.calls).toEqual([]);
+  });
+
+  it('without the sign-off settings: not acted, and the missing NAMES logged', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = acting(undefined, { ...READY, smtp: { host: null } } as unknown as AppConfig);
+    expect((await r.POST(appointment())).status).toBe(200);
+    await Promise.all(r.started);
+    expect(r.calls).toEqual([]);
+    expect(lines(r.logged)[1]).toMatchObject({
+      msg: 'wl_webhook_not_acted',
+      reason: 'signoff-not-configured',
+    });
+    expect(lines(r.logged)[1]?.missing).toContain('SMTP_HOST');
+  });
+
+  // The answer was already 200: a failure is logged for the hourly sync to cover.
+  it('a failure in the work is logged, scrubbed of credentials, and the answer stays 200', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = acting(() => Promise.reject(new Error(`WL said no to ${CLIENT_SECRET}`)));
+    expect((await r.POST(appointment())).status).toBe(200);
+    await Promise.all(r.started);
+    expect(lines(r.logged)[1]).toMatchObject({ msg: 'wl_webhook_act_failed' });
+    expect(r.logged.join('\n')).not.toContain(CLIENT_SECRET);
   });
 });

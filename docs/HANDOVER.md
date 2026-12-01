@@ -12,8 +12,21 @@ For what the system IS, read [ARCHITECTURE.md](ARCHITECTURE.md) and
 
 ## 1. The one thing to do next
 
-**Task 041, stage 1 — WORKING since 30 Nov 2026: WL's real deliveries are accepted.
-Next is stage 2.**
+**Task 041 — stage 1 WORKING since 30 Nov 2026; stage 2 WRITTEN on 1 Dec, not deployed.**
+
+Stage 2 is on `features/HRRAFEBAV-175` with the signature narrowing
+(`src/sync/wl-appointment-event.ts`; ARCHITECTURE has the flow, RUNBOOK the log lines).
+**Next for stage 2:**
+
+1. Put the sign-off and SMTP settings on the royalty Vercel project (RUNBOOK lists them).
+   Without them every delivery logs `wl_webhook_not_acted` and nothing else happens.
+2. Merge and deploy. Then mark ONE SDC appointment attended in WL and read the log:
+   `wl_webhook_acted` with `result.result.kind: "sent"` and the email in `SIGNOFF_TO`'s
+   inbox within a minute is the acceptance test. No delivery at all means WL does not
+   fire on attendance, and stage 2 cannot help; record that in WL-API-NOTES.
+3. Record what was measured in WL-API-NOTES and task 041, and tick its criteria.
+
+The stage 1 notes below are from the same day.
 
 Update, 1 Dec: real deliveries pass (`wl_webhook_received`, `business: "ours"`). WL signs
 the **V1** way, not as its V2 guide says: base64 of the hex text of HMAC-SHA256, over the
