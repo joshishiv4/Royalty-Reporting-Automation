@@ -14,6 +14,7 @@ Sorted by status (done last), then priority, then ID.
 | 028 | Portal auth — email OTP sign-in linked to an identity | active | high | 025 | `active/028-portal-auth-identity-link/` |
 | 040 | Lesson sign-off report as a Google Sheet — one tab per month, updated hourly | active | medium | 038 | `active/040-signoff-report-google-sheet/` |
 | 041 | WellnessLiving webhook — a sign-off form the moment attendance is marked | backlog | medium | 038 | `backlog/041-wellnessliving-webhook/` |
+| 043 | Several relationships per student, with one receiving the sign-off | backlog | high | 042 | `backlog/043-several-relations-per-student/` |
 | 042 | Send the sign-off form to the parent — student→parent mapping by an admin in the portal | active | high | 038, 040 | `active/042-signoff-parent-email-mapping/` |
 | 038 | Jotform lesson sign-off automation — per-lesson parent signature, reminders, Drive, month-end merge | backlog | high | — | `backlog/038-jotform-lesson-signoff-automation/` |
 | 039 | Jotform webhook — check and file a signed sign-off within a minute of submission | active | medium | 038 | `active/039-jotform-webhook-instant-filing/` |

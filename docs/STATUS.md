@@ -1636,3 +1636,123 @@ badges were all correct and only the write failed.
 as the policies; it would not have caught this before.
 
 **Apply `0079`.** Without it the page reads perfectly and saves nothing.
+
+### The admin roster can be filtered — `0080`, not yet applied (2 Dec 2026)
+
+With one parent linked, the linked student was row 216 of 216 — page 9, while
+the admin was working on page 2. Linking someone made their row disappear.
+`0080` adds **All / Needs attention / Linked** tabs, each labelled with its
+size counted over the whole roster.
+
+**Applied in dev:** `0075`, `0076` (the original form, before the email
+search was added to it), `0077`, `0078`, and `0079`. **`0080` is not
+applied, and `0076` still needs re-running.**
+
+### `anon` could read a parent’s email — fixed in `0080`, NOT YET APPLIED (2 Dec 2026)
+
+`public.signoff_parent_recipient(uid)` was executable by `anon` and returned
+the mapped parent's address for any student uid. Reproduced against dev with
+the public anon key. Cause: `revoke ... from public` does not remove
+Supabase's default-privilege grant to `anon` on functions in `public`.
+
+**This is live in dev until `0080` is applied.** Only one mapping exists, so
+one parent's address is exposed, but the shape is an enumerable harvest.
+
+`0080` revokes `anon` from all four sign-off functions and asserts it.
+
+### Roster search — `0081`, not yet applied (2 Dec 2026)
+
+Find a student by name or uid. The search narrows the roster, the tab counts
+describe what it left, and the view filter splits that.
+
+Also in the portal, no migration needed: the link form is one row of two
+columns sharing the full width 2:1 - the name field (with Search inside it,
+beside the thing it searches) and the relationship dropdown - instead of a
+full-width field with the dropdown underneath, and instead of both huddled
+at fixed widths on the left with half the card empty. Both collapse to full
+width under ~620px. The student search sits at the right-hand end of the tabs
+line - the two ways of narrowing one list, on one line - and drops below the
+tabs on a narrow window.
+
+The panel's "Done" button was removed (2 Dec 2026): it only collapsed the
+panel, which the row's own Close already does, and sitting beside "Save link"
+its name implied it saved - a click meaning "I am finished" would have
+discarded an unsaved selection silently. Closing lives on the row, opposite
+the "Link parent" that opened it.
+
+And **saving no longer
+closes the panel** — it shows a receipt and refreshes the roster behind it,
+so the admin can see what they did and keep working. Closing is now an
+explicit "Done".
+
+**Migrations outstanding, in order: `0076` (re-run, for the email search),
+`0080` (the `anon` leak — apply this one first if you apply only one),
+`0081`.**
+
+### The roster reported an empty studio — fixed in `0082` (2 Dec 2026)
+
+Removing the only parent link while on the "Linked" tab showed *0 SDC
+students, 0 still need attention, All 0, Linked 0*. The real figures were
+216, 216, 216, 0. Cause: the counts rode on the roster rows, and an empty
+view has no row to carry them.
+
+Counts now come from `signoff_admin_roster_counts`, which always returns one
+row. Both read in parallel with the roster, so it stays one round trip.
+
+**Migrations outstanding, in order: `0076` (re-run, for the email search),
+`0080` (the `anon` leak — apply first if you apply only one), `0081`,
+`0082`.**
+
+### A saved row no longer vanishes from under the admin (2 Dec 2026)
+
+Saving from "Needs attention" moved the student to "Linked" and the row left
+the list immediately, taking the open panel and its receipt with it. The row
+now holds its position, showing the saved parent and its new state, and
+leaves when the panel is closed or another student is opened.
+
+`PUT`/`DELETE /api/v1/admin/parent-mapping` now return the student’s roster
+row as SQL reports it, so the portal shows the result without deciding what
+the result is.
+
+**Still one parent per student** — several relationships with one receiving
+the sign-off is task 043, not built.
+
+### No State column on the Linked tab (2 Dec 2026)
+
+Every row in that view is ready — it is what the tab selects for — so the
+column restated the tab down the whole page. The column goes, not just the
+badge: a "State" header over empty cells reads as data that failed to load.
+
+The cell is tied to the header rather than to the row, so the one row there
+that is not ready — a link just removed, pinned until the panel closes — shows
+no badge either. Giving that row a cell the header lacks would shift every
+cell after it under the wrong column. It still reads plainly: the Parent
+column falls back to an em dash and the panel says the link was removed.
+
+### Search results sit under the field that produced them (2 Dec 2026)
+
+The candidate list spanned the whole panel, which put a list of people
+underneath the relationship dropdown as though the two were related — the
+dropdown applies to whichever person is picked, not to the list. It now sits
+inside the name column and ends where the Search button ends.
+
+The row top-aligns rather than bottom-aligns as a result: `items-end` would
+drop the relationship dropdown to the bottom of a column grown tall by the
+results. Both columns open with a label, so their tops line up on their own.
+
+The warning and the saved receipt stay full width — they are about the
+mapping, not about the search.
+
+### The relationship dropdown matches the name field (2 Dec 2026)
+
+It already carried the input’s classes, but a browser draws a `<select>`
+with its own chrome on top — its own arrow and metrics — so the two sat side
+by side looking like controls from different forms. `appearance-none` takes
+that off and the chevron is drawn in the markup, which is the only way to
+make a select and an input agree. Tailwind v4’s preflight gives both
+`font: inherit`, so their heights match without pinning a line-height.
+
+**The open option list is still the operating system’s** and cannot be
+styled. Changing that means replacing the select with a custom listbox and
+giving up the keyboard behaviour, type-to-select and screen-reader support
+the real element provides — not worth it for a list of ten words.

@@ -1494,3 +1494,74 @@ select i.id, coalesce(t.email, s.email, i.admin_email) as email
   left join app.student s on s.id = i.student_id
  where i.is_admin;
 ```
+
+### A function in `public` is granted to `anon` the moment it is created
+
+Supabase's bootstrap sets default privileges on schema `public` that grant
+EXECUTE to `anon` and `authenticated` on **every** function created there.
+`revoke execute ... from public` does **not** remove that: PUBLIC and a
+named role are different grants.
+
+Schema `app` has no such default privileges — 0047 set them for
+`service_role` only — so the problem appears in `public` and not in `app`,
+which is exactly how it goes unnoticed.
+
+**So every new `public` function must revoke `anon` by name**, and say so in
+a trailing check. Measured 2 Dec 2026: `signoff_parent_recipient` was
+callable with the public anon key and returned a parent’s email address for
+any student uid. It is SECURITY DEFINER with no admin gate, because its only
+intended caller is the sync holding the service-role key — so nothing else
+stood in the way. Fixed in `0080`.
+
+```sql
+-- what anon can reach in public. Expect NOTHING from the signoff family.
+select p.proname,
+       has_function_privilege('anon', p.oid, 'execute') as anon_can_execute
+  from pg_proc p
+  join pg_namespace n on n.oid = p.pronamespace
+ where n.nspname = 'public'
+   and p.proname like 'signoff%'
+ order by p.proname;
+```
+
+### A total must not travel on a row that a filter can remove
+
+Returning `count(*) over ()` beside each row and reading it off the first
+one looks like it saves a query. It does, until the filter matches nothing:
+then there is no first row, the total reads as absent, and whatever default
+the caller supplies gets rendered as fact.
+
+Measured 2 Dec 2026: the admin roster reported **0 SDC students** to someone
+who had just removed their only parent link, because the "Linked" view was
+empty. The number describing the studio was being carried by a row from one
+page of one view of it.
+
+**A count that describes more than the returned page belongs in its own
+query** — an aggregate with no `GROUP BY`, which returns exactly one row
+even over an empty input. Fixed in `0082`.
+
+A default in the caller is not the fix. `?? 216` would be a guess about data
+the query had already discarded.
+
+### A row that leaves the view it was saved from
+
+Linking a parent from "Needs attention" makes the student ready, so the next
+render of that view correctly does not contain them. The row vanishes from
+under the admin mid-confirmation, taking the open panel and the scroll
+position with it — reported 2 Dec 2026, during a backfill of 216 students.
+
+**The row is pinned in place until the admin closes it** (`withPinnedRow`).
+The pinned row is the one the SAVE ENDPOINT returned, read back through
+`signoff_admin_roster` with the uid as the search — not one assembled in the
+browser.
+
+That matters: deciding client-side that a saved mapping means `ready` copies
+the definition of `state` out of SQL (0078, 0082) into TypeScript, where it
+is wrong for the case it exists for. A parent whose WellnessLiving profile
+carries no email is `unreachable`, not `ready`, and the two look identical
+from the portal. The endpoint returning the row costs one extra read and
+keeps the definition in one place.
+
+A failed read-back is not a failed write: the endpoint still answers `ok`
+with a null row, and the portal falls back to refreshing. Reporting a saved
+mapping as a failure would have the admin record it twice.
