@@ -115,3 +115,27 @@ the portal half is **not started**.
 - 20 new tests. 9 deliberate mutations each turned the suite red, including
   sending to `SIGNOFF_TO` again, dropping the wrong-direction guard, and
   putting the WL visit id back into a parent's email.
+
+### 2026-12-02 (the portal half, and what it needed from here)
+
+- The portal page is built in `spin-dj-pathways` (its task 001). Building it
+  surfaced something this task's PRD had not: **the portal cannot read
+  `public` at all.** The roster, each student's FI groups and the parent search
+  all live in the WellnessLiving mirror, which 0047 made unaddressable and which
+  carries RLS with no policies — so the viewer's session reads nothing from it.
+- Added migration `0076`: three `security definer` functions
+  (`signoff_admin_roster`, `signoff_admin_person_search`,
+  `signoff_relationship_types`) that check `app.current_is_admin()`
+  themselves. The two rejected alternatives are recorded in its header — admin
+  policies on the mirror reverse 0047 for one page, and a service-role client in
+  the route is the hole `app/lib/supabase.ts` already records as open.
+- `signoff_relationship_types()` serves WL's ten from the database so the page
+  cannot offer an option `student_parent`'s check constraint would refuse. Its
+  trailing check asserts ten types, exactly two that sign, and that an unknown
+  type is actually refused.
+- The **writes** deliberately did NOT get a function: the page writes
+  `app.student_parent` through the viewer's session, so 0075's four policies
+  are what permit or refuse it. A definer function there would have left those
+  policies decorative.
+- Both repositories now deploy together. The sync alone holds every lesson; the
+  page alone calls functions that do not exist.

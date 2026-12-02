@@ -1431,3 +1431,66 @@ writes it. It is a capability, not a role, so an admin keeps their teacher role.
 Only an admin can read the mapping table — proven by
 `supabase/checks/student_parent_isolation.sql`, which a student, a teacher and
 an anonymous session each fail to read a single row through.
+
+### Adding a studio administrator
+
+There is no screen for this, deliberately: an admin can read every SDC
+student's parent's name and email address, and a page that grants the
+capability would turn one compromised account into all of them. It is a SQL
+statement, run against the database.
+
+**Note the schema.** These tables are in `app`, not `public`.
+
+**Case 1 — they are in WellnessLiving.** They already have an identity, made
+by the sync. Find it, and check the address is unique:
+
+```sql
+select i.id, i.uid, i.is_admin,
+       coalesce(t.email, s.email) as email,
+       coalesce(t.first_name || ' ' || t.last_name,
+                s.first_name || ' ' || s.last_name) as name
+  from app.identity i
+  left join app.teacher t on t.id = i.teacher_id
+  left join app.student s on s.id = i.student_id
+ where lower(trim(coalesce(t.email, s.email))) = lower(trim('their@address'));
+```
+
+It must return **exactly one** row. More than one and they can never sign in:
+`identity_for_email()` refuses an ambiguous address and the form will not say
+why. 51 addresses in this database sit on more than one student row, the worst
+shared by 16. Then grant it **by that id**, not by matching the email again:
+
+```sql
+update app.identity set is_admin = true where id = '<the id above>';
+```
+
+**Case 2 — they are not in WellnessLiving, and should not have to be** (0077).
+One statement, no WL profile and no waiting for a sync:
+
+```sql
+insert into app.identity (uid, is_admin, admin_email, admin_name)
+values (null, true, 'new@admin.example', 'Their Name');
+```
+
+They sign in at `/login` with that address like anybody else, and land on
+`/admin`. Do **not** give them an `app.teacher` row instead — it works, and it
+records a bookkeeper as a teacher (see DATA-MODEL, 0077).
+
+**To remove one:**
+
+```sql
+update app.identity set is_admin = false, admin_email = null where id = '<id>';
+```
+
+`admin_email` is cleared in the same statement because the check constraint
+refuses an address left on a non-admin row — which is the point of it.
+
+**To list them:**
+
+```sql
+select i.id, coalesce(t.email, s.email, i.admin_email) as email
+  from app.identity i
+  left join app.teacher t on t.id = i.teacher_id
+  left join app.student s on s.id = i.student_id
+ where i.is_admin;
+```

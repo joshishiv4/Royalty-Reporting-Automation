@@ -2036,3 +2036,48 @@ student, a teacher and an anonymous session each read **zero** rows while an
 admin reads them all. It creates the rows it asserts on, for the reason
 `portal_auth_isolation.sql` gives — zero rows out of an empty table proves
 nothing.
+
+## An administrator who is not in WellnessLiving (0077)
+
+`is_admin` (0075) is a capability on an identity, and every identity in this
+database is made by 0040's projection from a `person` row. So an administrator
+had to exist in WellnessLiving first. The studio’s answer, 2 Dec 2026: that is
+not compulsory for the person who administers the studio — a bookkeeper or an
+office manager need not be a client or a member of staff.
+
+**The schema already allowed it; nothing could reach it.** 0039 made
+`identity.uid` nullable deliberately and indexed it *partially*, so that "many
+portal-native rows can coexist with no uid". No code path has ever created one,
+and one could not have signed in: `identity_for_email()` matched an address
+against `student.email` or `teacher.email`, and an identity with neither role
+carries an address nowhere at all.
+
+**Why the address sits on `identity` and not on a new `app.admin` table.** A
+role table is how student and teacher work, and it suits them: each carries a
+name, contact details, and rows that hang off it. An admin carries one fact — an
+address to sign in with. 0075 already settled that admin is a capability rather
+than a role, and a table would re-open that, leaving `identity_one_role_check`
+a third thing to be exclusive with.
+
+**`admin_name` is not decoration.** `student_parent.mapped_by` points at an
+identity and the portal shows who recorded a mapping. A student or teacher
+identity has a name on its role row; an identity with neither has one nowhere,
+so the audit trail would read "recorded by nothing" for precisely the people
+this migration creates. Nullable, with the address as the fallback — refusing
+the insert over a display name would be worse.
+
+**Two constraints, both for failures that are otherwise silent.** `admin_email`
+may only sit on a row where `is_admin`, because elsewhere it does exactly one
+thing — let that address sign in as that person — and would read like a note
+while behaving like a credential. And it is unique, case- and space-folded,
+because `identity_for_email()` answers NULL when *several* rows match while the
+sign-in form answers 202 either way: a duplicated address does not fail loudly,
+it stops **both** people signing in and tells neither of them. Refusing the
+second write is the only moment anyone finds out.
+
+**The rejected workaround, recorded because it works.** A WL-less admin can be
+given an `app.teacher` row with a NULL uid today, by hand, and it signs in. It
+is also a lie in the data: 0039 states that "a teacher is a person WL marks with
+the staff profile type", the bookkeeper would land on `/teacher` with an empty
+roster, and they would be counted wherever teachers are counted. A lie in the
+data is the hardest kind to find later.

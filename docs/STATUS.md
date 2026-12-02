@@ -1575,10 +1575,34 @@ reminding to the admin address). 1,172 tests pass.
 
 - `0075` must be applied before deploying; **not yet applied anywhere**, so none
   of this is live.
-- The portal side — the admin role guard and the mapping page — is **not built**.
-  It lives in the `spin-dj-pathways` repository. Until it exists there is no way
-  to create a mapping, so every SDC lesson would be held as `no-parent`:
-  **do not apply 0075 and deploy the sync alone.**
+- The portal side — the admin guard and the mapping page — **is now built**, in
+  `spin-dj-pathways` (its task 001, branch `features/HRRAFEBAV-178`). It needs
+  `0076`, added here: the portal cannot read the WellnessLiving mirror at all
+  (0047), so the roster, the FI groups and the parent search are exposed as three
+  admin-gated `security definer` functions. **Both repositories deploy together** —
+  the sync alone would hold every lesson, and the page alone reads functions that
+  do not exist.
 - 217 SDC students need mapping by hand once that page exists.
 - Not run against live data, and no form has yet been sent to a real parent. One
   mapped student should be verified end to end before the backfill.
+
+### An administrator who is not in WellnessLiving — `0077`, not yet applied (2 Dec 2026)
+
+`0075` and `0076` are **applied in dev** (confirmed by probe, 2 Dec 2026).
+`0077` is not, and no identity anywhere has `is_admin` set yet, so nobody can
+open `/admin`.
+
+The gap `0077` closes: an admin had to be in WellnessLiving first, because
+every identity comes from the projection. The studio says that is not
+compulsory. Adds `identity.admin_email` / `admin_name`, a third branch in
+`identity_for_email()`, and — in the portal — `landingFor()`, so a role-less
+admin lands on `/admin` instead of being told they are not linked to anybody.
+
+**Adding an admin is a manual SQL statement, on purpose.** There is no screen
+for it: the capability reads every SDC student's parent's name and address, and
+a page that mints admins turns one compromised account into all of them. RUNBOOK
+has both forms — flipping `is_admin` on an existing identity, and creating a
+WL-less one outright.
+
+**Not done:** `0077` unapplied; the portal page has still never been opened in
+a browser; no form has been sent to a real parent.
