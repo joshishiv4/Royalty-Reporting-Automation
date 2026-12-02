@@ -142,4 +142,38 @@ select 'F2 dependants never sign' as check,
         and not app.signoff_can_sign('dependent')
         and not app.signoff_can_sign('care_receiver')) as pass;
 
+-- -----------------------------------------------------------------------------
+-- G. The GRANTS, not just the policies.
+--
+-- ADDED AFTER THIS FILE PASSED WHILE THE PAGE COULD NOT SAVE (2 Dec 2026).
+-- Sections A-F all exercise the table through `authenticated` and all of them
+-- assert on ROWS. A missing GRANT does not change which rows come back - it
+-- refuses the statement before any policy is consulted - so every one of them
+-- stayed green while an administrator could not record a parent.
+--
+-- Two different permissions, and this file only ever tested one:
+--   GRANT  may this role touch the table at all?
+--   POLICY which rows, once it may?
+-- -----------------------------------------------------------------------------
+reset role;
+
+select 'G1 authenticated may select' as check,
+       has_table_privilege('authenticated', 'app.student_parent', 'select') as pass;
+
+select 'G2 authenticated may insert' as check,
+       has_table_privilege('authenticated', 'app.student_parent', 'insert') as pass;
+
+select 'G3 authenticated may update' as check,
+       has_table_privilege('authenticated', 'app.student_parent', 'update') as pass;
+
+select 'G4 authenticated may delete' as check,
+       has_table_privilege('authenticated', 'app.student_parent', 'delete') as pass;
+
+-- And the grant must not have arrived WITHOUT the policies, which would be the
+-- opposite mistake: every signed-in student reading every parent’s address.
+select 'G5 RLS still on, four policies' as check,
+       (select relrowsecurity from pg_class where oid = 'app.student_parent'::regclass)
+       and (select count(*) from pg_policies
+             where schemaname = 'app' and tablename = 'student_parent') = 4 as pass;
+
 rollback;

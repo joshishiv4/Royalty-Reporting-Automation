@@ -1622,3 +1622,17 @@ database copy is stale until it is re-run. `0077` and `0078` have never been
 applied.
 
 **Order to apply:** `0076` (again), `0077`, `0078`.
+
+### The mapping page could not save — `0079`, must be applied (2 Dec 2026)
+
+Found by a user, not by a test: an administrator pressed Save and was told
+they were not an administrator. `app.student_parent` had RLS and four
+policies but **no table GRANT**, so `authenticated` was refused at the table
+and never reached a policy. Every read on that page goes through a SECURITY
+DEFINER function, which runs as the owner — so the roster, the counts and the
+badges were all correct and only the write failed.
+
+`supabase/checks/student_parent_isolation.sql` now asserts the grants as well
+as the policies; it would not have caught this before.
+
+**Apply `0079`.** Without it the page reads perfectly and saves nothing.
