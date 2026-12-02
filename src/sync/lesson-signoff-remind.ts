@@ -4,11 +4,13 @@ import type { SupabaseClient } from '../supabase/client.js';
 import { missingSignoffCheckSettings } from './lesson-signoff-check.js';
 import {
   buildPrefillUrl,
+  chooseRecipient,
   formatLessonDate,
   formatLessonTime,
   localDate,
   missingSignoffSettings,
   noLongerAttended,
+  parentMapping,
   signoffEmail,
   type SignoffFields,
 } from './lesson-signoff.js';
@@ -180,6 +182,7 @@ export function monthLabel(key: string): string {
 export interface ReminderRow {
   readonly id: string;
   readonly k_visit: string;
+  readonly uid: string | null;
   readonly status: 'pending' | 'sent' | 'skipped' | 'signed';
   readonly sent_at: string | null;
   readonly reminder_count: number;
@@ -191,7 +194,7 @@ export interface ReminderRow {
 }
 
 const REMINDER_COLUMNS =
-  'id,k_visit,status,sent_at,reminder_count,dtl_start_local,student_name,teacher_name,course_code,fi_title';
+  'id,k_visit,uid,status,sent_at,reminder_count,dtl_start_local,student_name,teacher_name,course_code,fi_title';
 
 type DueRow = { id: string; sent_at: string; dtl_start_local: string; reminder_count: number };
 
@@ -219,6 +222,12 @@ export type ReminderResult =
   /** WL no longer marks the lesson attended: no reminder, and the count is kept. */
   | { readonly kind: 'not-attended' }
   | { readonly kind: 'wait-for-check' }
+  /**
+   * Nobody the form may be sent to: unmapped, or a relationship that cannot
+   * sign. No reminder, and the count is KEPT - mapping the parent in the portal
+   * resumes the ladder where it stopped rather than restarting it.
+   */
+  | { readonly kind: 'no-parent' }
   | { readonly kind: 'send-failed'; readonly detail: string };
 
 /** The form fields of a sent lesson, or null if any is missing. */
@@ -283,6 +292,14 @@ export async function processReminder(
 
   const fields = fieldsOf(row);
   if (fields === null) return { kind: 'not-needed' };
+
+  // Re-resolved on EVERY reminder rather than trusted from the original send.
+  // A mapping can be corrected after the first email went out - that is exactly
+  // what an admin does on noticing a form went to the wrong household - and the
+  // reminder must follow the correction, not repeat the mistake three more times.
+  const recipient = chooseRecipient(row.uid === null ? null : await parentMapping(db, row.uid));
+  if ('skip' in recipient) return { kind: 'no-parent' };
+
   const first = signoffEmail({
     ...fields,
     lessonTime: formatLessonTime(row.dtl_start_local) ?? '',
@@ -290,7 +307,7 @@ export async function processReminder(
     url: buildPrefillUrl(signoff, fields),
   });
   const result = await smtp.send({
-    to: signoff.to ?? '',
+    to: recipient.email,
     subject: `Reminder ${String(due)} of ${String(total)}: ${first.subject}`,
     text: `REMINDER - this lesson is still waiting for a signature.\n\n${first.text}`,
   });
@@ -313,6 +330,7 @@ export const SKIP_TEXT: Readonly<Record<string, string>> = {
   'no-fi': 'no FI group in WellnessLiving',
   'multiple-fi': 'two FI groups in WellnessLiving',
   'missing-detail': 'student or teacher name missing',
+  'no-parent': 'no parent mapped in the portal - map one to release this lesson',
 };
 
 export interface ReportLesson extends ReminderRow {

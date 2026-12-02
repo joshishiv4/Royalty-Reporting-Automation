@@ -65,6 +65,7 @@ function lesson(id: string, over: Partial<ReportLesson> = {}): ReportLesson & Ro
     id,
     k_business: K_BUSINESS,
     k_visit: `visit-${id.slice(0, 4)}`,
+    uid: 'student-uid',
     status: 'sent',
     sent_at: '2026-11-25T15:00:00+00:00',
     reminder_count: 1,
@@ -596,5 +597,38 @@ describe('monthTabLayout - a form sent for a lesson WL no longer marks attended'
     expect(layout.rows[1]?.[0]?.text).toBe(
       'Lessons: 2    Signed: 1    Unsigned: 0    Not sent: 0    No longer attended in WL - check: 2',
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 042 - a lesson held because nobody is mapped to sign it
+// ---------------------------------------------------------------------------
+
+describe('a lesson held with no parent mapped', () => {
+  const held = layoutOf([
+    lesson(SKIPPED, {
+      status: 'skipped',
+      skip_reason: 'no-parent',
+      sent_at: null,
+      reminder_count: 0,
+      dtl_start_local: '2026-11-26T09:00:00',
+    }),
+  ]);
+  const r = held.rows.slice(HEADER_ROW + 1)[0] ?? [];
+  const cell = (name: (typeof SHEET_HEADER)[number]) =>
+    r[SHEET_HEADER.indexOf(name)] ?? { text: '(missing)' };
+
+  // It reads as "Not sent" like every other hold, rather than inventing a
+  // fourth status: what the admin does next is the same in all of them - open
+  // the thing that is missing - and the Reason column is what says which.
+  it('shows as Not sent, with the hold named in Reason', () => {
+    expect(cell('Status')).toMatchObject({ text: 'Not sent' });
+    expect(cell('Reason').text).toContain('no parent mapped');
+  });
+
+  // No form link. The link is the thing that must not be forwarded by hand -
+  // offering it here would quietly recreate the manual step task 042 removed.
+  it('offers no form link to send on', () => {
+    expect(cell('Form link').text).toBe('');
   });
 });

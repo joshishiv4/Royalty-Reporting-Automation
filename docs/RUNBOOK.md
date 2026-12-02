@@ -95,7 +95,7 @@ through the SMTP settings above.
 
 | Variable             | Kind       | Rotatable | Owner / source                                                                                                                                                                                |
 | -------------------- | ---------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SIGNOFF_TO`         | coordinate | no        | the one address every sign-off link is emailed to (the studio admin, for now)                                                                                                                 |
+| `SIGNOFF_TO`         | coordinate | no        | the **admin** address: the month-end report, the missing-PDF alert and the no-longer-attended flag. Since task 042 it receives **no sign-off links and no reminders** — those go to the student’s mapped parent |
 | `SIGNOFF_START_DATE` | coordinate | no        | `YYYY-MM-DD`, local lesson date; earlier lessons never get a sign-off. 2026-11-24 at go-live                                                                                                  |
 | `SIGNOFF_CLASSES`    | coordinate | no        | comma list; default: the seven families on the reimbursement price sheet - Music, DJ, Music Production, Media, Podcasting and Video Production For Everyone, and A Joyful Noise (30 Nov 2026) |
 | `SIGNOFF_GROUP`      | coordinate | no        | the WL client group that needs sign-offs; default `SDC Clients`                                                                                                                               |
@@ -1392,3 +1392,42 @@ auth user.
 `supabase/checks/portal_auth_isolation.sql`. Read-only in effect — it writes inside a
 transaction and rolls back. Run it after any change to a policy, and after any migration that
 touches `app`. It names the exact policy to drop if you want to confirm it can still fail.
+
+### Mapping a student's parent (task 042)
+
+The sign-off form is emailed to the student's parent, not to `SIGNOFF_TO`. Who
+that parent is cannot be synced: **WellnessLiving has no relationships API** (WL
+Support, Nov 2026 — the Relationships section is UI-only and seven candidate
+paths 404), so an admin records it once in the portal.
+
+**Per student, about a minute:**
+
+1. Open the admin page in the portal. Students with no parent mapped are listed
+   first.
+2. Click the student's WL profile link in their row.
+3. Read the **Relationships** section — "Parent(s) of <name>".
+4. Back in the portal, search that parent by name and save, choosing the
+   relationship type WL shows.
+
+**No email address is ever typed.** The mapping points at the parent's own WL
+client record and the address is read from `person.email`, which every clients
+sync refreshes. A parent who has no WL profile at all is the one case where an
+address is typed, and then the studio owns keeping it right.
+
+**Only Parent and Guardian receive the form** (studio decision, 2 Dec 2026).
+Any other relationship is recorded and the lesson is **held**. Three of WL's ten
+types — Child, Dependent and Care receiver — describe someone who depends on the
+*student*, and are refused in both the database and the sync.
+
+**A held lesson is not lost.** It shows in the month-end sheet as **Not sent**,
+with "no parent mapped in the portal" in the Reason column, and no form link —
+the link is deliberately not offered, because forwarding it by hand is the step
+this replaced. Mapping the parent releases every held lesson on the next hourly
+pass, with nothing to re-run. A reminder ladder already underway pauses and
+**resumes where it stopped** rather than restarting.
+
+**Granting admin.** `app.identity.is_admin` is set by hand; nothing in the sync
+writes it. It is a capability, not a role, so an admin keeps their teacher role.
+Only an admin can read the mapping table — proven by
+`supabase/checks/student_parent_isolation.sql`, which a student, a teacher and
+an anonymous session each fail to read a single row through.

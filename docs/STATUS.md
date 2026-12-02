@@ -1547,3 +1547,38 @@ anything new.
 | GHL contacts                           | 22,865                |
 | Vercel function cap                    | 60s (step budget 50s) |
 | Sequential cost of 20 staff + detail   | 21 calls, 14.6s       |
+
+### Lesson sign-off goes to the parent — code complete, `0075` not yet applied (2 Dec 2026)
+
+Task 042. Until now every Jotform link went to the single `SIGNOFF_TO` address
+and the admin forwarded it by hand — the last manual step in the flow.
+
+**What changed.** `app.student_parent` records which WL client is a student's
+parent, mapped by an admin in the portal (migration 0075, with
+`app.identity.is_admin` and admin-only RLS). The sync resolves the recipient per
+lesson through `public.signoff_parent_recipient()`, sends the form and every
+reminder to that parent, and **holds** a lesson whose student is unmapped or
+whose relationship may not sign — new skip reason `no-parent`, released on the
+next pass by mapping them. The email was rewritten for a parent reading it cold.
+
+**Decided by the studio, 2 Dec 2026:** Parent and Guardian may sign; the form goes
+to the parent only, not copied to the admin; an unmapped student is held rather
+than falling back to `SIGNOFF_TO`.
+
+**Verified:** 20 new tests; 9 mutations each turned the suite red (sending to
+`SIGNOFF_TO` again, dropping the wrong-direction guard, ignoring `can_sign`,
+accepting a blank address, never holding, reminding anyway when unmapped, putting
+the WL visit id back into a parent's email, dropping the report wording,
+reminding to the admin address). 1,172 tests pass.
+
+**Not done / blocked:**
+
+- `0075` must be applied before deploying; **not yet applied anywhere**, so none
+  of this is live.
+- The portal side — the admin role guard and the mapping page — is **not built**.
+  It lives in the `spin-dj-pathways` repository. Until it exists there is no way
+  to create a mapping, so every SDC lesson would be held as `no-parent`:
+  **do not apply 0075 and deploy the sync alone.**
+- 217 SDC students need mapping by hand once that page exists.
+- Not run against live data, and no form has yet been sent to a real parent. One
+  mapped student should be verified end to end before the backfill.

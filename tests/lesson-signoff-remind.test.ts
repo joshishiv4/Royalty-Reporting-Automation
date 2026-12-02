@@ -11,6 +11,7 @@ import {
   reportMonthsDue,
   sendDueMonthReports,
   sheetMonths,
+  SKIP_TEXT,
   wallClockMs,
 } from '../src/sync/lesson-signoff-remind.js';
 import { noLongerAttended } from '../src/sync/lesson-signoff.js';
@@ -49,6 +50,7 @@ function sentLesson(over: Partial<Row> = {}): Row {
     id: ID,
     k_business: K_BUSINESS,
     k_visit: '700000001',
+    uid: 'stu',
     status: 'sent',
     // 10:00 in New York (EST, UTC-5, in November).
     sent_at: '2026-11-01T15:00:00+00:00',
@@ -139,8 +141,9 @@ describe('processReminder', () => {
 
     expect(r).toEqual({ kind: 'sent', step: 1 });
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.to).toBe('admin@example.test');
-    expect(sent[0]?.subject).toMatch(/^Reminder 1 of 3: Lesson sign-off: Test Student/);
+    // A reminder follows the form: to the parent, never to SIGNOFF_TO (task 042).
+    expect(sent[0]?.to).toBe('parent@example.test');
+    expect(sent[0]?.subject).toMatch(/^Reminder 1 of 3: Please confirm Test Student's lesson/);
     expect(sent[0]?.text).toContain(`&lessonId=${ID}`);
     const update = f.writes.find((w) => w.op === 'update');
     expect(update?.query).toBe(`id=eq.${ID}&status=eq.sent&reminder_count=eq.0`);
@@ -428,5 +431,81 @@ describe('a lesson WellnessLiving no longer marks attended', () => {
     const short = monthReportLinkEmail('2026-11-01', lessons, [], 'https://sheet.example.test');
     expect(short.unsigned).toBe(1);
     expect(short.text).toContain('Form sent, but no longer attended in WellnessLiving - check: 2');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 042 - a reminder chases the parent, and stops when there is nobody to chase
+// ---------------------------------------------------------------------------
+
+describe('a lesson with no parent to remind', () => {
+  const at = (iso: string) => Date.parse(iso);
+
+  const withMapping = (rows: Row[]) =>
+    fakePostgrest({
+      lesson_signoff: [sentLesson()],
+      jotform_submission: [],
+      person: [{ uid: 'par', email: 'parent@example.test' }],
+      student_parent: rows,
+    });
+
+  it('sends nothing when the parent mapping has been removed', async () => {
+    const f = withMapping([]);
+    const { smtp, sent } = fakeSmtp();
+
+    const r = await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(r).toEqual({ kind: 'no-parent' });
+    expect(sent).toHaveLength(0);
+  });
+
+  // The count is KEPT, exactly as it is for a lesson WL no longer marks
+  // attended. Zeroing it would restart the ladder when the mapping comes back
+  // and send reminder 1 of 3 for a lesson already chased twice.
+  it('keeps the reminder count, so the ladder resumes rather than restarts', async () => {
+    const f = withMapping([]);
+    const { smtp } = fakeSmtp();
+
+    await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(f.tables.lesson_signoff?.[0]).toMatchObject({ reminder_count: 0 });
+    expect(f.writes.filter((w) => w.op === 'update')).toHaveLength(0);
+  });
+
+  it('reminds as usual once a parent is mapped', async () => {
+    const f = withMapping([{ uid: 'stu', parent_uid: 'par', relationship_type: 'parent' }]);
+    const { smtp, sent } = fakeSmtp();
+
+    const r = await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(r).toEqual({ kind: 'sent', step: 1 });
+    expect(sent[0]?.to).toBe('parent@example.test');
+  });
+
+  // A mapping corrected after the first email must take effect on the NEXT
+  // reminder - the address is re-read every time rather than remembered from
+  // the send, which is what makes a wrong mapping fixable.
+  it('follows a corrected mapping rather than repeating the first address', async () => {
+    const f = withMapping([{ uid: 'stu', parent_uid: 'par2', relationship_type: 'guardian' }]);
+    f.tables.person?.push({ uid: 'par2', email: 'corrected@example.test' });
+    const { smtp, sent } = fakeSmtp();
+
+    await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(sent[0]?.to).toBe('corrected@example.test');
+  });
+
+  it('stops chasing when the mapping is changed to someone who may not sign', async () => {
+    const f = withMapping([{ uid: 'stu', parent_uid: 'par', relationship_type: 'child' }]);
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'))).toEqual({
+      kind: 'no-parent',
+    });
+    expect(sent).toHaveLength(0);
+  });
+
+  it('explains the hold in the month-end report', () => {
+    expect(SKIP_TEXT['no-parent']).toContain('no parent mapped');
   });
 });

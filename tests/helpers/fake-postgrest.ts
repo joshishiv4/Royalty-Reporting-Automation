@@ -77,6 +77,48 @@ export function fakePostgrest(
       }
       return Promise.resolve(out);
     },
+    /**
+     * public.signoff_parent_recipient(), as the database answers it.
+     *
+     * Resolves out of a seeded `student_parent` table, joining `person` for the
+     * address exactly as the SQL does, so a test can say "this student's parent
+     * is a sibling" by writing a row rather than by stubbing a function.
+     *
+     * WHEN THE TABLE IS NOT SEEDED AT ALL it answers with a mapped parent who
+     * may sign. Most tests in this suite are about reminders, filing or the
+     * report and merely need the send to happen; making each of them declare a
+     * parent would be noise around the thing they actually assert. A test about
+     * the RECIPIENT seeds `student_parent` and gets the real resolution,
+     * including the null that means nobody is mapped.
+     */
+    rpc: (fn: string, args: Record<string, unknown>) => {
+      if (fn !== 'signoff_parent_recipient') return Promise.resolve(null);
+      const uid = String(args['p_uid']);
+      const mappings = tables['student_parent'];
+      if (mappings === undefined) {
+        return Promise.resolve({
+          uid,
+          parent_uid: 'par',
+          relationship_type: 'parent',
+          parent_email: 'parent@example.test',
+          can_sign: true,
+        });
+      }
+      const m = mappings.find((r) => String(r['uid']) === uid);
+      if (m === undefined) return Promise.resolve(null);
+      const parent = (tables['person'] ?? []).find(
+        (r) => String(r['uid']) === String(m['parent_uid']),
+      );
+      const type = String(m['relationship_type']);
+      return Promise.resolve({
+        uid,
+        parent_uid: m['parent_uid'] ?? null,
+        relationship_type: type,
+        parent_email: parent?.['email'] ?? m['parent_email'] ?? null,
+        // app.signoff_can_sign(): Parent and Guardian only.
+        can_sign: type === 'parent' || type === 'guardian',
+      });
+    },
     update: (t: string, patch: Row, q: string) => {
       writes.push({ op: 'update', table: t, rows: [patch], query: q });
       if (opts.updateReturnsNothing?.includes(t)) return Promise.resolve([]);

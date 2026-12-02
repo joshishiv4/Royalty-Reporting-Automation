@@ -721,6 +721,24 @@ timeline. Probed before asking, all **404**: `/v1/family/relation` (and `/list`,
 **and its POST/DELETE create and delete relationships, so never probe those.**
 `/v1/user` and `/v1/member/info` carry no relationship either.
 
+**But the PARENT is an ordinary client, and that is what makes the workaround
+cheap** (measured 2 Dec 2026, task 042). A person in the Relationships section
+has their own `uid`, their own profile and their own email: student Ryan Deegan
+(`uid 32277096`) shows "Parent(s) of Ryan → Tara Deegan", and Tara is
+`uid 57584618` — both already in `person` with a non-null email. So only the
+LINK is missing, not the parent's contact details. Recording a `uid` by hand
+therefore beats typing an address: the address stays current through the ordinary
+clients sync, while a typed copy goes stale the first time WL changes.
+
+**A relationship is TYPED, and WL names it from both ends.** The Add Relationship
+dialog offers exactly ten: Parent, Guardian, Spouse, Sibling, Child, Dependent,
+Friend, Caregiver, Care receiver, Other. The same link reads "Parent(s) of Ryan"
+on his profile and "Children of Tara" on hers, so a type only means something
+once you say which side you read it from. Read from the student's side,
+`child`, `dependent` and `care_receiver` describe someone who depends on the
+student — never a signer. Note how close `care receiver` sits to `caregiver`
+in that list while meaning the opposite.
+
 **WL's suggested workaround — "the parent appears as the booking party" — does
 not hold for appointments.** For 12 attended SDC appointments (20 Nov 2026),
 `/v1/login/attendance/list` records carried **no `uid_book` or `dt_book` at all**
