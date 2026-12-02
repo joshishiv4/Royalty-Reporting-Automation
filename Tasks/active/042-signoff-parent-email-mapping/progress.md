@@ -139,3 +139,25 @@ the portal half is **not started**.
   policies decorative.
 - Both repositories now deploy together. The sync alone holds every lesson; the
   page alone calls functions that do not exist.
+
+### 2026-12-02 (paging, and the state moving into SQL)
+
+The admin page listed all 216 SDC students at once. `0078` pages it.
+
+- Paging broke the summary line before it fixed anything: "216 still need
+  attention" was counted in TypeScript from the rows in hand, and with
+  twenty-five of them that count is wrong **in the worst direction** — it
+  would shrink as the admin paged forward and read as progress. The counts
+  are now window functions, which run before the LIMIT.
+- Counting what needs attention means defining it, and the portal already
+  defined it in `rowState()` for the per-row badge. Rather than keep two
+  statements of one rule in two repositories, `state` moved into SQL as one
+  CASE and the portal renders what it is told. The badge and the summary are
+  now the same expression.
+- The old zero-argument `signoff_admin_roster()` is **dropped first**. Adding
+  parameters with defaults creates an overload, and PostgREST refuses an
+  ambiguous call; a trailing check asserts there is exactly one.
+
+**Three migrations are outstanding, in order: `0076` (again — the applied
+copy predates the email search), `0077`, `0078`.** Until `0078` is applied the
+page errors, because it calls a signature that does not exist yet.

@@ -1606,3 +1606,19 @@ WL-less one outright.
 
 **Not done:** `0077` unapplied; the portal page has still never been opened in
 a browser; no form has been sent to a real parent.
+
+### The admin roster is paged — `0078`, not yet applied (2 Dec 2026)
+
+The page listed all 216 SDC students at once. `0078` pages it (25 a page,
+the page number in the URL so a refresh and the back button both behave)
+and moves the per-row `state` into SQL, because the summary counts now have
+to come from the database and counting what needs attention means defining
+it. One definition, in one place, instead of a CASE here and a `rowState()`
+in the portal.
+
+**Applied in dev:** `0075`, and `0076` **in its original form**. `0076` was
+edited afterwards to let the parent search match an email address, so the
+database copy is stale until it is re-run. `0077` and `0078` have never been
+applied.
+
+**Order to apply:** `0076` (again), `0077`, `0078`.
