@@ -92,6 +92,21 @@ function memoryDb(tables: Record<string, Row[]>) {
     upsert: vi.fn((t: string, input: Row[], opts?: { onConflict?: string }) =>
       Promise.resolve(upsertRows(t, input, opts)),
     ),
+    // Every student in this file has a mapped parent who may sign: these tests
+    // are about the webhook, not about who receives the form.
+    rpc: vi.fn((fn: string, args: Record<string, unknown>) =>
+      Promise.resolve(
+        fn === 'signoff_parent_recipient'
+          ? {
+              uid: String(args['p_uid']),
+              parent_uid: 'par',
+              relationship_type: 'parent',
+              parent_email: 'parent@example.test',
+              can_sign: true,
+            }
+          : null,
+      ),
+    ),
     update: vi.fn((t: string, patch: Row, q: string) => {
       const hit = rows(t).filter((r) => matches(r, q));
       for (const r of hit) Object.assign(r, patch);
@@ -238,7 +253,9 @@ describe('processAppointmentEvent - an attended SDC lesson', () => {
     // Stored exactly as the hourly pass would store it: attended now.
     expect(t.tables.attendance?.[0]).toMatchObject({ id_visit: '3', is_attended: true });
     expect(t.sent).toHaveLength(1);
-    expect(t.sent[0]?.to).toBe('admin@example.test');
+    // The parent, not SIGNOFF_TO - the webhook sends through the same path as
+    // the hourly sync, so task 042 moved this recipient too.
+    expect(t.sent[0]?.to).toBe('parent@example.test');
     expect(t.tables.lesson_signoff?.[0]).toMatchObject({ k_visit: K_VISIT, status: 'sent' });
     // The send ran under the lock, and the lock was given back.
     expect(t.events).toEqual(['acquire', 'release']);

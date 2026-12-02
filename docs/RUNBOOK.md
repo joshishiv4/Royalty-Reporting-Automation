@@ -95,7 +95,7 @@ through the SMTP settings above.
 
 | Variable             | Kind       | Rotatable | Owner / source                                                                                                                                                                                |
 | -------------------- | ---------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SIGNOFF_TO`         | coordinate | no        | the one address every sign-off link is emailed to (the studio admin, for now)                                                                                                                 |
+| `SIGNOFF_TO`         | coordinate | no        | the **admin** address: the month-end report, the missing-PDF alert and the no-longer-attended flag. Since task 042 it receives **no sign-off links and no reminders** — those go to the student’s mapped parent |
 | `SIGNOFF_START_DATE` | coordinate | no        | `YYYY-MM-DD`, local lesson date; earlier lessons never get a sign-off. 2026-11-24 at go-live                                                                                                  |
 | `SIGNOFF_CLASSES`    | coordinate | no        | comma list; default: the seven families on the reimbursement price sheet - Music, DJ, Music Production, Media, Podcasting and Video Production For Everyone, and A Joyful Noise (30 Nov 2026) |
 | `SIGNOFF_GROUP`      | coordinate | no        | the WL client group that needs sign-offs; default `SDC Clients`                                                                                                                               |
@@ -1392,3 +1392,176 @@ auth user.
 `supabase/checks/portal_auth_isolation.sql`. Read-only in effect — it writes inside a
 transaction and rolls back. Run it after any change to a policy, and after any migration that
 touches `app`. It names the exact policy to drop if you want to confirm it can still fail.
+
+### Mapping a student's parent (task 042)
+
+The sign-off form is emailed to the student's parent, not to `SIGNOFF_TO`. Who
+that parent is cannot be synced: **WellnessLiving has no relationships API** (WL
+Support, Nov 2026 — the Relationships section is UI-only and seven candidate
+paths 404), so an admin records it once in the portal.
+
+**Per student, about a minute:**
+
+1. Open the admin page in the portal. Students with no parent mapped are listed
+   first.
+2. Click the student's WL profile link in their row.
+3. Read the **Relationships** section — "Parent(s) of <name>".
+4. Back in the portal, search that parent by name and save, choosing the
+   relationship type WL shows.
+
+**No email address is ever typed.** The mapping points at the parent's own WL
+client record and the address is read from `person.email`, which every clients
+sync refreshes. A parent who has no WL profile at all is the one case where an
+address is typed, and then the studio owns keeping it right.
+
+**Only Parent and Guardian receive the form** (studio decision, 2 Dec 2026).
+Any other relationship is recorded and the lesson is **held**. Three of WL's ten
+types — Child, Dependent and Care receiver — describe someone who depends on the
+*student*, and are refused in both the database and the sync.
+
+**A held lesson is not lost.** It shows in the month-end sheet as **Not sent**,
+with "no parent mapped in the portal" in the Reason column, and no form link —
+the link is deliberately not offered, because forwarding it by hand is the step
+this replaced. Mapping the parent releases every held lesson on the next hourly
+pass, with nothing to re-run. A reminder ladder already underway pauses and
+**resumes where it stopped** rather than restarting.
+
+**Granting admin.** `app.identity.is_admin` is set by hand; nothing in the sync
+writes it. It is a capability, not a role, so an admin keeps their teacher role.
+Only an admin can read the mapping table — proven by
+`supabase/checks/student_parent_isolation.sql`, which a student, a teacher and
+an anonymous session each fail to read a single row through.
+
+### Adding a studio administrator
+
+There is no screen for this, deliberately: an admin can read every SDC
+student's parent's name and email address, and a page that grants the
+capability would turn one compromised account into all of them. It is a SQL
+statement, run against the database.
+
+**Note the schema.** These tables are in `app`, not `public`.
+
+**Case 1 — they are in WellnessLiving.** They already have an identity, made
+by the sync. Find it, and check the address is unique:
+
+```sql
+select i.id, i.uid, i.is_admin,
+       coalesce(t.email, s.email) as email,
+       coalesce(t.first_name || ' ' || t.last_name,
+                s.first_name || ' ' || s.last_name) as name
+  from app.identity i
+  left join app.teacher t on t.id = i.teacher_id
+  left join app.student s on s.id = i.student_id
+ where lower(trim(coalesce(t.email, s.email))) = lower(trim('their@address'));
+```
+
+It must return **exactly one** row. More than one and they can never sign in:
+`identity_for_email()` refuses an ambiguous address and the form will not say
+why. 51 addresses in this database sit on more than one student row, the worst
+shared by 16. Then grant it **by that id**, not by matching the email again:
+
+```sql
+update app.identity set is_admin = true where id = '<the id above>';
+```
+
+**Case 2 — they are not in WellnessLiving, and should not have to be** (0077).
+One statement, no WL profile and no waiting for a sync:
+
+```sql
+insert into app.identity (uid, is_admin, admin_email, admin_name)
+values (null, true, 'new@admin.example', 'Their Name');
+```
+
+They sign in at `/login` with that address like anybody else, and land on
+`/admin`. Do **not** give them an `app.teacher` row instead — it works, and it
+records a bookkeeper as a teacher (see DATA-MODEL, 0077).
+
+**To remove one:**
+
+```sql
+update app.identity set is_admin = false, admin_email = null where id = '<id>';
+```
+
+`admin_email` is cleared in the same statement because the check constraint
+refuses an address left on a non-admin row — which is the point of it.
+
+**To list them:**
+
+```sql
+select i.id, coalesce(t.email, s.email, i.admin_email) as email
+  from app.identity i
+  left join app.teacher t on t.id = i.teacher_id
+  left join app.student s on s.id = i.student_id
+ where i.is_admin;
+```
+
+### A function in `public` is granted to `anon` the moment it is created
+
+Supabase's bootstrap sets default privileges on schema `public` that grant
+EXECUTE to `anon` and `authenticated` on **every** function created there.
+`revoke execute ... from public` does **not** remove that: PUBLIC and a
+named role are different grants.
+
+Schema `app` has no such default privileges — 0047 set them for
+`service_role` only — so the problem appears in `public` and not in `app`,
+which is exactly how it goes unnoticed.
+
+**So every new `public` function must revoke `anon` by name**, and say so in
+a trailing check. Measured 2 Dec 2026: `signoff_parent_recipient` was
+callable with the public anon key and returned a parent’s email address for
+any student uid. It is SECURITY DEFINER with no admin gate, because its only
+intended caller is the sync holding the service-role key — so nothing else
+stood in the way. Fixed in `0080`.
+
+```sql
+-- what anon can reach in public. Expect NOTHING from the signoff family.
+select p.proname,
+       has_function_privilege('anon', p.oid, 'execute') as anon_can_execute
+  from pg_proc p
+  join pg_namespace n on n.oid = p.pronamespace
+ where n.nspname = 'public'
+   and p.proname like 'signoff%'
+ order by p.proname;
+```
+
+### A total must not travel on a row that a filter can remove
+
+Returning `count(*) over ()` beside each row and reading it off the first
+one looks like it saves a query. It does, until the filter matches nothing:
+then there is no first row, the total reads as absent, and whatever default
+the caller supplies gets rendered as fact.
+
+Measured 2 Dec 2026: the admin roster reported **0 SDC students** to someone
+who had just removed their only parent link, because the "Linked" view was
+empty. The number describing the studio was being carried by a row from one
+page of one view of it.
+
+**A count that describes more than the returned page belongs in its own
+query** — an aggregate with no `GROUP BY`, which returns exactly one row
+even over an empty input. Fixed in `0082`.
+
+A default in the caller is not the fix. `?? 216` would be a guess about data
+the query had already discarded.
+
+### A row that leaves the view it was saved from
+
+Linking a parent from "Needs attention" makes the student ready, so the next
+render of that view correctly does not contain them. The row vanishes from
+under the admin mid-confirmation, taking the open panel and the scroll
+position with it — reported 2 Dec 2026, during a backfill of 216 students.
+
+**The row is pinned in place until the admin closes it** (`withPinnedRow`).
+The pinned row is the one the SAVE ENDPOINT returned, read back through
+`signoff_admin_roster` with the uid as the search — not one assembled in the
+browser.
+
+That matters: deciding client-side that a saved mapping means `ready` copies
+the definition of `state` out of SQL (0078, 0082) into TypeScript, where it
+is wrong for the case it exists for. A parent whose WellnessLiving profile
+carries no email is `unreachable`, not `ready`, and the two look identical
+from the portal. The endpoint returning the row costs one extra read and
+keeps the definition in one place.
+
+A failed read-back is not a failed write: the endpoint still answers `ok`
+with a null row, and the portal falls back to refreshing. Reporting a saved
+mapping as a failure would have the admin record it twice.

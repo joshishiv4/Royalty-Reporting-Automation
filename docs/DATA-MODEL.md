@@ -1985,3 +1985,99 @@ returning nothing passes "cannot see another user's data" for the wrong reason.
 
 Both can fail, and `portal_auth_isolation.sql` names the exact policy to drop to
 watch it go red.
+
+## `student_parent` — who signs, and why it is a uid (task 042, 0075)
+
+The sign-off form goes to the student's parent. WellnessLiving cannot tell us who
+that is: there is **no relationships API** (WL Support, Nov 2026), so an admin
+records it in the portal.
+
+**It stores a `uid`, not an email address.** Measured 2 Dec 2026: a parent shown
+in WL's Relationships section is themself a WL client with their own profile and
+email — student `32277096` → parent `57584618`, both already in `person`
+with an address. Pointing at the parent's row means the address is read live from
+`person.email`, which every clients sync refreshes. The obvious alternative, a
+`parent_email` column filled by the admin, was rejected for the reason
+`raw_link` exists: it is a second copy of a value WL owns, and it goes stale
+silently — the failure shows up as a form nobody receives, weeks later.
+`parent_email` survives only as the fallback for a parent with **no** WL
+profile, which is a relationship WL itself cannot display. A check constraint
+makes exactly one of the two set: neither is an unmapped student pretending to be
+mapped, and both is two addresses with no rule for choosing.
+
+**One row per student, deliberately.** A student may have two parents in WL; a
+sign-off has one recipient. The primary key on `uid` forces the studio to choose
+rather than letting the code guess — the same judgment `chooseFi` already makes,
+where two FI groups hold the lesson instead of picking one.
+
+**It lives in `app`, not `public`.** It is portal-authored, admin-managed and
+protected by portal RLS — the population 0047 moved out of `public`. The sync
+reads it through `public.signoff_parent_recipient()` rather than directly,
+because its client addresses `public` only; exposing one function was cheaper
+than teaching the shared client about schemas for a single table.
+
+**The eligible set lives in the database** — `app.signoff_can_sign()`, Parent
+and Guardian only — because **two repositories** need the same answer: the sync
+to decide whether to send, the portal to warn the admin before they save. A rule
+copied into both is a rule that will disagree with itself. `child`,
+`dependent` and `care_receiver` describe someone who depends on the student and
+are refused in SQL *and* in `chooseRecipient`; duplication is the point there,
+because that is the one mistake with a victim.
+
+**`is_admin` is a capability, not a third role.**
+`identity_one_role_check` (0039) makes student and teacher exclusive, and the
+studio admin is normally also a teacher — a third exclusive role would force them
+to choose. 0040's projection upserts only
+`(uid, k_staff, k_business, ghl_contact_id, synced_at)`, checked before adding
+the column, so a sync pass cannot reset it.
+
+Isolation is proven by `supabase/checks/student_parent_isolation.sql`: a
+student, a teacher and an anonymous session each read **zero** rows while an
+admin reads them all. It creates the rows it asserts on, for the reason
+`portal_auth_isolation.sql` gives — zero rows out of an empty table proves
+nothing.
+
+## An administrator who is not in WellnessLiving (0077)
+
+`is_admin` (0075) is a capability on an identity, and every identity in this
+database is made by 0040's projection from a `person` row. So an administrator
+had to exist in WellnessLiving first. The studio’s answer, 2 Dec 2026: that is
+not compulsory for the person who administers the studio — a bookkeeper or an
+office manager need not be a client or a member of staff.
+
+**The schema already allowed it; nothing could reach it.** 0039 made
+`identity.uid` nullable deliberately and indexed it *partially*, so that "many
+portal-native rows can coexist with no uid". No code path has ever created one,
+and one could not have signed in: `identity_for_email()` matched an address
+against `student.email` or `teacher.email`, and an identity with neither role
+carries an address nowhere at all.
+
+**Why the address sits on `identity` and not on a new `app.admin` table.** A
+role table is how student and teacher work, and it suits them: each carries a
+name, contact details, and rows that hang off it. An admin carries one fact — an
+address to sign in with. 0075 already settled that admin is a capability rather
+than a role, and a table would re-open that, leaving `identity_one_role_check`
+a third thing to be exclusive with.
+
+**`admin_name` is not decoration.** `student_parent.mapped_by` points at an
+identity and the portal shows who recorded a mapping. A student or teacher
+identity has a name on its role row; an identity with neither has one nowhere,
+so the audit trail would read "recorded by nothing" for precisely the people
+this migration creates. Nullable, with the address as the fallback — refusing
+the insert over a display name would be worse.
+
+**Two constraints, both for failures that are otherwise silent.** `admin_email`
+may only sit on a row where `is_admin`, because elsewhere it does exactly one
+thing — let that address sign in as that person — and would read like a note
+while behaving like a credential. And it is unique, case- and space-folded,
+because `identity_for_email()` answers NULL when *several* rows match while the
+sign-in form answers 202 either way: a duplicated address does not fail loudly,
+it stops **both** people signing in and tells neither of them. Refusing the
+second write is the only moment anyone finds out.
+
+**The rejected workaround, recorded because it works.** A WL-less admin can be
+given an `app.teacher` row with a NULL uid today, by hand, and it signs in. It
+is also a lie in the data: 0039 states that "a teacher is a person WL marks with
+the staff profile type", the bookkeeper would land on `/teacher` with an empty
+roster, and they would be counted wherever teachers are counted. A lie in the
+data is the hardest kind to find later.
