@@ -1756,3 +1756,36 @@ make a select and an input agree. Tailwind v4’s preflight gives both
 styled. Changing that means replacing the select with a custom listbox and
 giving up the keyboard behaviour, type-to-select and screen-reader support
 the real element provides — not worth it for a list of ten words.
+
+### The relationship picker is a listbox, not a `<select>` (2 Dec 2026)
+
+Stripping the native chrome matched the CLOSED control to the name field,
+but the OPEN list is drawn by the browser itself — the operating system’s
+highlight, corners and font — and no CSS reaches it. Beside a panel of
+rounded borders and brand purple it read as a control from another
+application.
+
+`app/admin/RelationshipSelect.tsx` implements the listbox pattern rather
+than an approximation of it, because replacing a native select means owning
+what it gave away for free: Enter/Space/arrows to open, arrows and
+Home/End to move, Escape to close without choosing, type-to-select,
+click-outside and Tab to close, focus returning to the button, and
+`role="listbox"` with `aria-activedescendant` and `aria-selected`.
+
+**Deliberately not copied:** a native select on a phone opens the
+platform’s own wheel or sheet, which is better than anything hand-built.
+This is an admin screen used beside WellnessLiving on a desktop, so that
+trade is worth making — if it ever has to work on a phone, the honest
+answer is a native select and a different-looking dropdown there.
+
+Type-to-select matching is `optionStartingWith` in `signoff-mapping.ts`, so
+the subtle part is pure and tested: matched on the LABEL the admin is
+reading rather than the stored value (`care_receiver` shows as "Care
+receiver"), at the START of it rather than anywhere — a mutation proved
+the latter, since "Parent" contains "are" and a substring match would jump
+the selection to a word nobody had begun typing.
+
+Options that cannot sign stay visible and selectable. Recording one is a
+real thing an admin may need to do; the row then reads "held" rather than
+pretending a form will go out, so hiding them would hide the truth about a
+student.
