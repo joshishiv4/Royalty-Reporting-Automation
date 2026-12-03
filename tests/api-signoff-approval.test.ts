@@ -309,3 +309,105 @@ describe('/api/signoff-approval - failures leak nothing', () => {
     expect(JSON.stringify(sent.body)).not.toContain('secret.host.example');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Task 045: ?to= — the chosen recipient, and the flag that governs it
+// ---------------------------------------------------------------------------
+
+describe('/api/signoff-approval - the chosen recipient (task 045)', () => {
+  const sendTo = (to: string, query = true): HttpRequest =>
+    request(
+      query
+        ? { method: 'POST', query: { id: ID, to } }
+        : { method: 'POST', url: `/api/signoff-approval?id=${ID}&to=${encodeURIComponent(to)}` },
+    );
+
+  // THE CRITERION. Quietly dropping the parameter and emailing the parent
+  // instead is the one unacceptable failure: the admin believes they are
+  // testing, and a real family receives a child's lesson details.
+  it('refuses an override when the flag is off, and sends NOTHING', async () => {
+    configured();
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    const { res, sent } = makeResponse();
+
+    await handler(sendTo('tester@example.test'), res);
+
+    expect(sent.status).toBe(403);
+    expect(sent.body).toMatchObject({ ok: false, setting: 'SIGNOFF_ALLOW_TEST_RECIPIENT' });
+    expect(releaseMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses it the same way for a bare Node handler, which reads the URL', async () => {
+    configured();
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    const { res, sent } = makeResponse();
+
+    await handler(sendTo('tester@example.test', false), res);
+
+    expect(sent.status).toBe(403);
+    expect(releaseMock).not.toHaveBeenCalled();
+  });
+
+  it('passes the address through to the send when the flag is on', async () => {
+    configured();
+    vi.stubEnv('SIGNOFF_ALLOW_TEST_RECIPIENT', 'true');
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    releaseMock.mockResolvedValue({ kind: 'sent' });
+    const { res, sent } = makeResponse();
+
+    await handler(sendTo('tester@example.test'), res);
+
+    expect(sent.status).toBe(200);
+    expect(releaseMock).toHaveBeenCalledTimes(1);
+    expect(releaseMock.mock.calls[0]?.[5]).toBe('tester@example.test');
+  });
+
+  it('sends to the parent when the field was left blank, flag on or not', async () => {
+    configured();
+    vi.stubEnv('SIGNOFF_ALLOW_TEST_RECIPIENT', 'true');
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    releaseMock.mockResolvedValue({ kind: 'sent' });
+    const { res, sent } = makeResponse();
+
+    await handler(request({ method: 'POST', query: { id: ID } }), res);
+
+    expect(sent.status).toBe(200);
+    // null, not undefined: the release function reads it as "the mapped parent".
+    expect(releaseMock.mock.calls[0]?.[5]).toBeNull();
+  });
+
+  it('rejects something that is not an address before anything is sent', async () => {
+    configured();
+    vi.stubEnv('SIGNOFF_ALLOW_TEST_RECIPIENT', 'true');
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    const { res, sent } = makeResponse();
+
+    await handler(sendTo('not-an-address'), res);
+
+    expect(sent.status).toBe(400);
+    expect(releaseMock).not.toHaveBeenCalled();
+  });
+
+  it('tells the portal whether the field may be shown', async () => {
+    configured();
+    vi.stubEnv('SIGNOFF_ALLOW_TEST_RECIPIENT', 'true');
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    awaitingMock.mockResolvedValue([]);
+    const { res, sent } = makeResponse();
+
+    await handler(request(), res);
+
+    expect(sent.body).toMatchObject({ ok: true, allow_test_recipient: true });
+  });
+
+  it('says so when it may not, so the portal hides the field by default', async () => {
+    configured();
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    awaitingMock.mockResolvedValue([]);
+    const { res, sent } = makeResponse();
+
+    await handler(request(), res);
+
+    expect(sent.body).toMatchObject({ allow_test_recipient: false });
+  });
+});

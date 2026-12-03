@@ -25,6 +25,7 @@ const SIGNOFF: SignoffConfig = {
   timeZone: 'America/New_York',
   // ON, because this file is about what happens behind the gate.
   requireApproval: true,
+  allowTestRecipient: false,
   drive: {
     oauthHost: null,
     apiHost: null,
@@ -310,5 +311,100 @@ describe('releaseApprovedLesson - a failed send', () => {
     // And it is still in the seed, with nobody re-approving anything.
     const again = fakeDb(world());
     expect(await approvedUnsent(again.db, K_BUSINESS)).toEqual([LESSON_ID]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 045: the send pointed at an address an admin typed
+// ---------------------------------------------------------------------------
+
+const releaseTo = (
+  db: SupabaseClient,
+  smtp: SmtpClient,
+  to: string | null,
+  id = LESSON_ID,
+): Promise<ReleaseResult> => releaseApprovedLesson(db, smtp, SIGNOFF, id, NOW, to);
+
+describe('releaseApprovedLesson - the chosen recipient (task 045)', () => {
+  it('emails the chosen address instead of the parent', async () => {
+    const { db } = fakeDb(world());
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await releaseTo(db, smtp, 'tester@example.test')).toEqual({ kind: 'sent' });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.to).toBe('tester@example.test');
+    // Nothing else moved. This is the whole point of running the real flow:
+    // the tester receives the message the parent would have received.
+    expect(sent[0]?.text).toContain('Date: Tuesday, November 24, 2026');
+    expect(sent[0]?.text).toContain(`&fi=ISS&lessonId=${LESSON_ID}`);
+  });
+
+  it('records where it went, so a sent row can still say to whom', async () => {
+    const { db, updates } = fakeDb(world());
+    const { smtp } = fakeSmtp();
+
+    await releaseTo(db, smtp, 'tester@example.test');
+
+    expect(updates).toEqual([
+      {
+        patch: { status: 'sent', sent_at: NOW, sent_to: 'tester@example.test' },
+        query: `id=eq.${LESSON_ID}&status=eq.pending`,
+      },
+    ]);
+  });
+
+  it('leaves sent_to unwritten for an ordinary send, so null still means "the mapping"', async () => {
+    const { db, updates } = fakeDb(world());
+    const { smtp } = fakeSmtp();
+
+    await releaseTo(db, smtp, null);
+
+    // Not `sent_to: null` - the key is absent. A reminder reads null as "resolve
+    // the mapping fresh", and writing the column on every send would freeze the
+    // first address and disable the correction that behaviour exists for.
+    expect(updates[0]?.patch).toEqual({ status: 'sent', sent_at: NOW });
+    expect(updates[0]?.patch).not.toHaveProperty('sent_to');
+  });
+
+  it('still refuses a lesson WL no longer marks attended', async () => {
+    const { db, updates } = fakeDb(world({ attendance: { v1: '1' } }));
+    const { smtp, sent } = fakeSmtp();
+
+    // The override changes where a form goes, never whether it may go. A lesson
+    // that did not happen is not sent anywhere - a tester's inbox included.
+    expect(await releaseTo(db, smtp, 'tester@example.test')).toEqual({ kind: 'not-attended' });
+    expect(sent).toHaveLength(0);
+    expect(updates).toEqual([]);
+  });
+
+  it('still refuses a student with nobody who may sign', async () => {
+    const { db } = fakeDb(world({ parents: {} }));
+    const { smtp, sent } = fakeSmtp();
+
+    // Re-check 2 asks whether anybody may sign for this student, which an
+    // override does not answer: the signature still has to come from a parent.
+    expect(await releaseTo(db, smtp, 'tester@example.test')).toEqual({ kind: 'no-parent' });
+    expect(sent).toHaveLength(0);
+  });
+
+  it('still refuses a lesson nobody approved', async () => {
+    const { db } = fakeDb(world({ signoff: [row({ approved_at: null })] }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await releaseTo(db, smtp, 'tester@example.test')).toEqual({ kind: 'not-due' });
+    expect(sent).toHaveLength(0);
+  });
+
+  it('does not mark the lesson sent when the chosen address bounces', async () => {
+    const { db, updates } = fakeDb(world());
+    const { smtp } = fakeSmtp(false);
+
+    expect(await releaseTo(db, smtp, 'tester@example.test')).toEqual({
+      kind: 'send-failed',
+      detail: 'relay refused',
+    });
+    // Still releasable: a failed test send must not consume the lesson.
+    expect(updates).toEqual([]);
   });
 });

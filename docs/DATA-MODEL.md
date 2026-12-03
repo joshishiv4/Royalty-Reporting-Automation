@@ -1376,6 +1376,32 @@ is the figure the email showed, so while the gate is on it EXCLUDES held lessons
 the month's history does not record a missing signature nobody was asked for. The
 backlog is not stored anywhere; it is countable from `lesson_signoff` at any time.
 
+**`sent_to`: where it actually went, and only when that is not derivable**
+(0087, task 045). Normally null. It is written only when an admin used the
+approvals page's address field to point one send at an address of their own
+instead of at the mapped parent — `SIGNOFF_ALLOW_TEST_RECIPIENT`, which is off
+unless explicitly on.
+
+0070 deliberately did NOT store the recipient, and gave the right reason: the
+address was derivable from the mapping, so storing it would be a second copy of
+a fact that already had a home. **An override breaks the derivation.** Once a
+send could have gone somewhere the mapping does not name, `status = 'sent'` no
+longer answers "to whom", and for a gate whose whole purpose is accountability
+a row that cannot say where a child's lesson details were emailed is a gap.
+
+**Null means "the mapped parent, resolved fresh" — and that is load-bearing.**
+The tempting version writes `sent_to` on every send so reads are uniform. It
+would break something that works: `processReminder` re-resolves the parent from
+the mapping on every reminder, because an admin who notices a form went to the
+wrong household fixes the mapping and the reminders must follow the correction
+rather than repeat the mistake three more times. A column written on every send
+would freeze the first address and disable that silently.
+
+So reminders prefer `sent_to` **only when it is set**, and do not consult the
+mapping at all in that case: whoever received the form is who is being chased.
+Without this the form would go to the chosen address and the +3-day reminder
+would go to the real parent — asking them to sign something they never received,
+which is worse than the problem the override solves.
 **The link is still not stored**, for the same reason it was not stored for the
 reminder ladder: it is rebuilt from `id` and the snapshotted fields by the one
 builder in `lesson-signoff.ts`. A stored link is a second copy of a thing that is

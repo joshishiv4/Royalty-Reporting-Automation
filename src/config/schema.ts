@@ -136,6 +136,27 @@ const flagDefaultOn = optionalText
   })
   .transform((v) => v === undefined || v.toLowerCase() === 'true' || v === '1');
 
+/**
+ * A flag that is OFF unless it is explicitly turned on.
+ *
+ * THE OPPOSITE DEFAULT FROM `flagDefaultOn`, AND DELIBERATELY SO. Each flag
+ * defaults to its safer side, and which side that is depends on what the flag
+ * does. For the approval gate, safe means HOLD - a deployment that has not
+ * heard of the setting must not start emailing parents. For an override that
+ * redirects a child's lesson details away from their parent, safe means NOT
+ * AVAILABLE - a deployment that has not heard of THAT setting must not offer it.
+ *
+ * Shares the rest of `flagDefaultOn`'s reasoning: empty means the default,
+ * because the GitHub workflow passes an unset secret as ""; and a misspelling
+ * is an error rather than a silent reading, because a typo that quietly changes
+ * who receives an email is the kind only noticed afterwards.
+ */
+const flagDefaultOff = optionalText
+  .refine((v) => v === undefined || ['true', 'false', '1', '0'].includes(v.toLowerCase()), {
+    message: 'must be true, false, 1 or 0',
+  })
+  .transform((v) => v !== undefined && (v.toLowerCase() === 'true' || v === '1'));
+
 const opaqueSecret = filledIn.refine((v) => v.length >= 8, {
   message: 'is too short to be a real credential',
 });
@@ -365,6 +386,18 @@ export const runtimeOptionsSchema = z.object({
    * column rather than a status value (0086).
    */
   SIGNOFF_REQUIRE_APPROVAL: flagDefaultOn,
+
+  /**
+   * Allow an admin to send a sign-off to an address they type, instead of to
+   * the student's mapped parent (task 045).
+   *
+   * OFF unless explicitly on. This is testing scaffolding: it exists so one
+   * lesson can be verified end to end without a real family receiving the first
+   * one, and it is deleted when the phase ends. The SERVICE enforces it - the
+   * portal hiding the field is a convenience, not a guarantee.
+   */
+  SIGNOFF_ALLOW_TEST_RECIPIENT: flagDefaultOff,
+
   // --- Lesson sign-off, phase 3: Google Drive filing -------------------------
   // All optional: until every one is set, lesson_signoff_file is 'skipped' and
   // names what is missing. RUNBOOK.md has the setup. Hosts are configuration.
@@ -467,6 +500,12 @@ export interface SignoffConfig {
    * a deployment that has not heard of the setting holds rather than sends.
    */
   readonly requireApproval: boolean;
+  /**
+   * Allow a send to be pointed at an address an admin types, instead of the
+   * mapped parent. False unless explicitly on - testing scaffolding, enforced
+   * by the service rather than by the portal that hides the field.
+   */
+  readonly allowTestRecipient: boolean;
   /** Google Drive filing (phase 3). */
   readonly drive: SignoffDriveConfig;
 }

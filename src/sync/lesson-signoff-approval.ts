@@ -47,7 +47,7 @@ import type { SupabaseClient } from '../supabase/client.js';
  * not have.
  */
 const RELEASE_COLUMNS =
-  'id,k_visit,uid,status,sent_at,reminder_count,dtl_start_local,student_name,teacher_name,course_code,fi_title';
+  'id,k_visit,uid,status,sent_at,reminder_count,dtl_start_local,student_name,teacher_name,course_code,fi_title,sent_to';
 
 /** `status = 'pending' and approved_at is not null` - approved, not yet sent. */
 export async function approvedUnsent(db: SupabaseClient, kBusiness: string): Promise<string[]> {
@@ -87,6 +87,15 @@ export async function releaseApprovedLesson(
   signoff: SignoffConfig,
   lessonId: string,
   nowIso: string,
+  /**
+   * An address to email INSTEAD of the mapped parent (task 045), or null for
+   * the parent. Changes where the form goes and nothing else: every re-check
+   * below still runs, the link is built by the same builder, and the row still
+   * moves to 'sent'. A lesson sent this way is consumed - the parent will not
+   * receive it later - which is why the endpoint only accepts an override when
+   * SIGNOFF_ALLOW_TEST_RECIPIENT is on.
+   */
+  overrideTo: string | null = null,
 ): Promise<ReleaseResult> {
   const rows = await db.select<ApprovalRow>(
     'lesson_signoff',
@@ -135,14 +144,26 @@ export async function releaseApprovedLesson(
     kVisit: row.k_visit,
     url: buildPrefillUrl(signoff, fields),
   });
-  const result = await smtp.send({ to: recipient.email, subject: mail.subject, text: mail.text });
+  // The parent is STILL resolved above even when an override is set: re-check 2
+  // asks whether anybody may sign for this student, which an override does not
+  // answer. Only the destination changes here.
+  const result = await smtp.send({
+    to: overrideTo ?? recipient.email,
+    subject: mail.subject,
+    text: mail.text,
+  });
   if (!result.ok) return { kind: 'send-failed', detail: result.detail ?? 'unknown error' };
 
   // `status=eq.pending` in the filter, so two runs racing each other cannot
   // both claim the send - the second update matches nothing.
+  // `sent_to` ONLY for an override (0087). Left null for an ordinary send, so
+  // null keeps meaning "the mapped parent, resolved fresh" - which is what the
+  // reminder ladder then does, and why a corrected mapping still redirects it.
   await db.update(
     'lesson_signoff',
-    { status: 'sent', sent_at: nowIso },
+    overrideTo === null
+      ? { status: 'sent', sent_at: nowIso }
+      : { status: 'sent', sent_at: nowIso, sent_to: overrideTo },
     `id=eq.${lessonId}&status=eq.pending`,
   );
   return { kind: 'sent' };

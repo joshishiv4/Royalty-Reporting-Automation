@@ -191,10 +191,15 @@ export interface ReminderRow {
   readonly teacher_name: string | null;
   readonly course_code: string;
   readonly fi_title: string | null;
+  /**
+   * The address the form actually went to, when an admin overrode it (0087).
+   * Null - the ordinary case - means "the mapped parent", resolved fresh.
+   */
+  readonly sent_to: string | null;
 }
 
 const REMINDER_COLUMNS =
-  'id,k_visit,uid,status,sent_at,reminder_count,dtl_start_local,student_name,teacher_name,course_code,fi_title';
+  'id,k_visit,uid,status,sent_at,reminder_count,dtl_start_local,student_name,teacher_name,course_code,fi_title,sent_to';
 
 type DueRow = { id: string; sent_at: string; dtl_start_local: string; reminder_count: number };
 
@@ -293,12 +298,29 @@ export async function processReminder(
   const fields = fieldsOf(row);
   if (fields === null) return { kind: 'not-needed' };
 
-  // Re-resolved on EVERY reminder rather than trusted from the original send.
-  // A mapping can be corrected after the first email went out - that is exactly
-  // what an admin does on noticing a form went to the wrong household - and the
-  // reminder must follow the correction, not repeat the mistake three more times.
-  const recipient = chooseRecipient(row.uid === null ? null : await parentMapping(db, row.uid));
-  if ('skip' in recipient) return { kind: 'no-parent' };
+  // WHERE A REMINDER GOES.
+  //
+  // Normally re-resolved on EVERY reminder rather than trusted from the original
+  // send. A mapping can be corrected after the first email went out - that is
+  // exactly what an admin does on noticing a form went to the wrong household -
+  // and the reminder must follow the correction, not repeat the mistake three
+  // more times.
+  //
+  // UNLESS THE SEND WAS OVERRIDDEN (task 045). `sent_to` is set only when an
+  // admin deliberately pointed one send at an address of their own, and no
+  // mapping correction applies to a choice a human made on purpose. Without
+  // this, the form would go to the chosen address and the +3-day reminder would
+  // go to the real parent - chasing a signature for a form they never received,
+  // which is worse than the problem the override solves. The mapping is not
+  // consulted at all here: whoever received the form is who is being chased.
+  let to: string;
+  if (row.sent_to !== null) {
+    to = row.sent_to;
+  } else {
+    const recipient = chooseRecipient(row.uid === null ? null : await parentMapping(db, row.uid));
+    if ('skip' in recipient) return { kind: 'no-parent' };
+    to = recipient.email;
+  }
 
   const first = signoffEmail({
     ...fields,
@@ -307,7 +329,7 @@ export async function processReminder(
     url: buildPrefillUrl(signoff, fields),
   });
   const result = await smtp.send({
-    to: recipient.email,
+    to,
     subject: `Reminder ${String(due)} of ${String(total)}: ${first.subject}`,
     text: `REMINDER - this lesson is still waiting for a signature.\n\n${first.text}`,
   });

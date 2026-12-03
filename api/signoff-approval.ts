@@ -10,8 +10,9 @@ import { missingSignoffSettings } from '../src/sync/lesson-signoff.js';
 /**
  * The approval queue, and the immediate send (task 044, HRRAFEBAV-183).
  *
- *   GET  /api/signoff-approval          → the lessons awaiting an admin
- *   POST /api/signoff-approval?id=<id>  → send that one now
+ *   GET  /api/signoff-approval                  → the lessons awaiting an admin
+ *   POST /api/signoff-approval?id=<id>          → send that one now
+ *   POST /api/signoff-approval?id=<id>&to=<addr> → send it to <addr> instead
  *
  * WHY THE SERVICE OWNS THIS AND NOT THE PORTAL. SMTP, the email body and the
  * prefilled Jotform link all live here. A second link builder in the portal
@@ -54,15 +55,15 @@ function isConfigError(error: unknown): boolean {
   );
 }
 
-/** `?id=` from the parsed query, falling back to the URL for a bare Node handler. */
-function readId(req: HttpRequest): string | null {
+/** A query parameter, falling back to the URL for a bare Node handler. */
+function readParam(req: HttpRequest, name: string): string | null {
   const q = (req as { query?: Record<string, unknown> }).query;
-  const raw = q?.id ?? null;
+  const raw = q?.[name] ?? null;
   if (typeof raw === 'string' && raw.length > 0) return raw;
   if (Array.isArray(raw) && typeof raw[0] === 'string') return raw[0];
   const url = (req as { url?: string }).url;
   if (typeof url === 'string') {
-    const m = /[?&]id=([^&]+)/.exec(url);
+    const m = new RegExp(`[?&]${name}=([^&]+)`).exec(url);
     if (m?.[1] !== undefined) return decodeURIComponent(m[1]);
   }
   return null;
@@ -76,6 +77,14 @@ function readId(req: HttpRequest): string | null {
  * that is not one cannot match a row anyway.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * An override address must look like an address, for the same reason: it is
+ * written into a PostgREST payload and read by SMTP. Deliberately the same
+ * shape SIGNOFF_TO is checked against in the config schema - one definition of
+ * "looks like an email" in this service, not two that can disagree.
+ */
+const EMAIL = /^[^\s@]+@[^\s@]+$/;
 
 export default async function handler(req: HttpRequest, res: HttpResponse): Promise<void> {
   res.setHeader('Cache-Control', 'no-store');
@@ -97,11 +106,17 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
     return;
   }
 
-  const id = readId(req);
+  const id = readParam(req, 'id');
+  const overrideTo = readParam(req, 'to');
   const sending = req.method === 'POST';
 
   if (sending && (id === null || !UUID.test(id))) {
     res.status(400).json({ ok: false, error: 'a lesson id is required' });
+    return;
+  }
+
+  if (sending && overrideTo !== null && !EMAIL.test(overrideTo)) {
+    res.status(400).json({ ok: false, error: 'the address to send to is not an email address' });
     return;
   }
 
@@ -126,8 +141,25 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
       res.status(200).json({
         ok: true,
         require_approval: config.signoff.requireApproval,
+        // The portal renders its address field from this. Hiding the field is
+        // all the portal does about it - the refusal below is what enforces it.
+        allow_test_recipient: config.signoff.allowTestRecipient,
         count: lessons.length,
         lessons,
+      });
+      return;
+    }
+
+    // REFUSED, NEVER QUIETLY IGNORED. Dropping the parameter and sending to the
+    // parent instead would be the one unacceptable failure here: the admin
+    // believes they are testing, and a real family receives the form. So a
+    // caller that asks for something this deployment does not allow is told so,
+    // and NOTHING is sent - the lesson stays in the queue, still releasable.
+    if (overrideTo !== null && !config.signoff.allowTestRecipient) {
+      res.status(403).json({
+        ok: false,
+        error: 'sending to a chosen address is not enabled on this deployment',
+        setting: 'SIGNOFF_ALLOW_TEST_RECIPIENT',
       });
       return;
     }
@@ -139,6 +171,7 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
       config.signoff,
       id as string,
       new Date().toISOString(),
+      overrideTo,
     );
 
     // A SEND THAT DID NOT HAPPEN IS NOT A SERVER ERROR, except for 'send-failed'.
