@@ -67,11 +67,11 @@ as $$
     left join public.person pp on pp.uid = sp.parent_uid
    where sp.uid = p_uid
      and app.current_is_admin()
-   -- RECORDING ORDER, and deliberately NOT `is_recipient desc` first. See the
-   -- header: that made the list reorder under the one button that changes it.
-   -- `id` breaks a tie, so two rows recorded in the same millisecond still come
-   -- back in the same order on every call rather than in whatever order the
-   -- planner happened to produce.
+   -- RECORDING ORDER. Sorting the recipient to the top is what 0083 did and
+   -- what this file exists to undo - see the header: it made the list reorder
+   -- under the one button that changes which row receives. `id` breaks a tie,
+   -- so two rows recorded in the same millisecond still come back in the same
+   -- order on every call rather than in whatever order the planner produced.
    order by sp.mapped_at, sp.id
 $$;
 
@@ -89,7 +89,10 @@ grant  execute on function public.signoff_student_relations(text) to authenticat
 -- Guards
 -- -----------------------------------------------------------------------------
 do $$
-declare n int;
+declare
+  n       int;
+  v_body  text;
+  v_order text;
 begin
   select count(*) into n
     from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace
@@ -100,13 +103,36 @@ begin
 
   -- THE BUG THIS FILE EXISTS FOR. If the recipient is sorted to the top again,
   -- so is a list that rearranges itself under the admin's pointer.
-  if exists (
-    select 1 from pg_proc p
-      join pg_namespace ns on ns.oid = p.pronamespace
-     where ns.nspname = 'public'
-       and p.proname  = 'signoff_student_relations'
-       and p.prosrc like '%is_recipient desc%'
-  ) then
+  --
+  -- READS THE ORDER BY, NOT THE WHOLE BODY, and that is not fussiness. The
+  -- first version of this guard was `prosrc like '%is_recipient desc%'`, and it
+  -- failed on its own apply: `prosrc` is the function's source INCLUDING its
+  -- comments, and the comment above the ORDER BY explains the very phrase the
+  -- guard was hunting for. An assertion that cannot tell code from the prose
+  -- describing it will fire on a correct function, which is worse than not
+  -- asserting - it teaches whoever hits it that the check is noise.
+  --
+  -- So: strip line comments, then look at the ORDER BY clause alone. Written
+  -- with substring and position rather than a regex, because a regex here
+  -- needs backslashes and this file has already been bitten once by text
+  -- that does not survive the trip into the database.
+  select coalesce(
+           (select regexp_replace(p.prosrc, '--[^' || chr(10) || ']*', '', 'g')
+              from pg_proc p
+              join pg_namespace ns on ns.oid = p.pronamespace
+             where ns.nspname = 'public'
+               and p.proname  = 'signoff_student_relations'
+             limit 1),
+           '')
+    into v_body;
+
+  v_body := lower(v_body);
+  v_order := case when position('order by' in v_body) = 0
+                  then ''
+                  else substring(v_body from position('order by' in v_body))
+             end;
+
+  if v_order like '%is_recipient%' then
     raise exception '0084: signoff_student_relations orders by is_recipient again';
   end if;
 
