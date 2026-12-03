@@ -39,6 +39,13 @@ const SIGNOFF: SignoffConfig = {
   apiHost: 'api.example.test',
   apiKey: 'test-jotform-key',
   timeZone: 'America/New_York',
+  // THE FLAG OFF IS TASK 042's BEHAVIOUR, and every assertion in this file was
+  // written against it. Setting it false here rather than reaching for a new
+  // fixture is deliberate: the whole existing suite then stands as the proof
+  // that turning the gate off restores what 042 did, which is one of task
+  // 044's acceptance criteria. The gate ON is covered in
+  // lesson-signoff-approval.test.ts.
+  requireApproval: false,
   drive: {
     oauthHost: null,
     apiHost: null,
@@ -180,6 +187,7 @@ describe('missingSignoffSettings', () => {
       apiHost: null,
       apiKey: null,
       timeZone: 'America/New_York',
+      requireApproval: false,
       drive: {
         oauthHost: null,
         apiHost: null,
@@ -366,6 +374,17 @@ function fakeSmtp(ok = true) {
 
 const run = (db: SupabaseClient, smtp: SmtpClient, kVisit = 'v1') =>
   processLessonSignoff(db, smtp, SIGNOFF, K_BUSINESS, kVisit, '2026-11-25T10:00:00.000Z');
+
+/** The same lesson with the approval gate ON (task 044). `SIGNOFF` has it off. */
+const runGated = (db: SupabaseClient, smtp: SmtpClient, kVisit = 'v1') =>
+  processLessonSignoff(
+    db,
+    smtp,
+    { ...SIGNOFF, requireApproval: true },
+    K_BUSINESS,
+    kVisit,
+    '2026-11-25T10:00:00.000Z',
+  );
 
 describe('processLessonSignoff', () => {
   it('snapshots the form fields, emails the admin once, and marks it sent', async () => {
@@ -684,5 +703,74 @@ describe('processLessonSignoff - the recipient', () => {
 
     expect(await run(db, smtp)).toEqual({ kind: 'skipped', reason: 'no-fi' });
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe('the approval gate (task 044)', () => {
+  // THE WHOLE POINT. Nothing reaches a parent until an admin releases it.
+  it('writes the row pending and emails nobody while the gate is on', async () => {
+    const { db, upserts, updates } = fakeDb(world());
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await runGated(db, smtp)).toEqual({ kind: 'awaiting-approval' });
+
+    expect(sent).toEqual([]);
+    // The row is still written, with every form field snapshotted: the queue
+    // shows the admin a lesson, not a promise to look one up later.
+    expect(upserts).toHaveLength(1);
+    expect(upserts[0]).toMatchObject({
+      k_visit: 'v1',
+      student_name: 'Test Student',
+      teacher_name: 'Test Teacher',
+      fi_title: 'ISS',
+      status: 'pending',
+      skip_reason: null,
+    });
+    // Nothing is marked sent, and approved_at is NOT written here: 'pending
+    // with no approval' is what awaiting approval means.
+    expect(updates).toEqual([]);
+  });
+
+  // The gate sits AFTER the skip decision on purpose. A lesson nobody can be
+  // sent must not queue up as something an admin can release - there is
+  // nothing they could do with it but map a parent, which is a different
+  // screen.
+  it('still records a skip rather than holding a lesson with no FI', async () => {
+    const { db, upserts } = fakeDb(world({ members: [{ k_member_group: 'g-sdc', uid: 'stu' }] }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await runGated(db, smtp)).toEqual({ kind: 'skipped', reason: 'no-fi' });
+    expect(sent).toEqual([]);
+    expect(upserts[0]).toMatchObject({ status: 'skipped', skip_reason: 'no-fi' });
+  });
+
+  it('still records an unmapped student as no-parent, not as awaiting approval', async () => {
+    const { db, upserts } = fakeDb(world({ parents: {} }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await runGated(db, smtp)).toEqual({ kind: 'skipped', reason: 'no-parent' });
+    expect(sent).toEqual([]);
+    expect(upserts[0]).toMatchObject({ status: 'skipped', skip_reason: 'no-parent' });
+  });
+
+  // An acceptance criterion in its own right, and the reason every other
+  // fixture in this file sets the flag false: off must be task 042 exactly.
+  it('sends immediately with the gate off - task 042 behaviour, unchanged', async () => {
+    const { db } = fakeDb(world());
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await run(db, smtp)).toEqual({ kind: 'sent' });
+    expect(sent[0]?.to).toBe('parent@example.test');
+  });
+
+  // A held lesson is re-read every hour. It must hold again rather than
+  // leaking out on a later pass, and must not write a second row.
+  it('holds again on the next pass, without sending or rewriting', async () => {
+    const first = fakeDb(world({ signoff: [{ k_visit: 'v1', status: 'pending' }] }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await runGated(first.db, smtp)).toEqual({ kind: 'awaiting-approval' });
+    expect(sent).toEqual([]);
+    expect(first.updates).toEqual([]);
   });
 });

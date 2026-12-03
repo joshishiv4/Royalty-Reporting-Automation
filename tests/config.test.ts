@@ -181,4 +181,59 @@ describe('loadConfig', () => {
     expect(Object.isFrozen(config)).toBe(true);
     expect(Object.isFrozen(config.wl)).toBe(true);
   });
+
+  // TASK 044. The gate's default is a safety property, not a convenience: a
+  // deployment that has never heard of this setting must HOLD rather than email
+  // a child's parent. Default-off would mean the gate protects only the
+  // environments somebody remembered to configure.
+  it('holds sign-offs by default - SIGNOFF_REQUIRE_APPROVAL unset means on', async () => {
+    const config = await loadConfig({
+      processEnv: { APP_ENV: 'dev' },
+      provider: new FakeProvider(),
+    });
+    expect(config.signoff.requireApproval).toBe(true);
+  });
+
+  // The GitHub workflow passes an unset secret as "". Read literally by a
+  // z.enum that is the whole sync failing config validation, so empty has to
+  // mean the default - the same trap SIGNOFF_CLASSES records.
+  it('reads an empty SIGNOFF_REQUIRE_APPROVAL as the default, not as an error', async () => {
+    const config = await loadConfig({
+      processEnv: { APP_ENV: 'dev', SIGNOFF_REQUIRE_APPROVAL: '' },
+      provider: new FakeProvider(),
+    });
+    expect(config.signoff.requireApproval).toBe(true);
+  });
+
+  it('turns the gate off only on an explicit false or 0', async () => {
+    for (const v of ['false', '0', 'FALSE']) {
+      const config = await loadConfig({
+        processEnv: { APP_ENV: 'dev', SIGNOFF_REQUIRE_APPROVAL: v },
+        provider: new FakeProvider(),
+      });
+      expect(config.signoff.requireApproval, v).toBe(false);
+    }
+    for (const v of ['true', '1', 'True']) {
+      const config = await loadConfig({
+        processEnv: { APP_ENV: 'dev', SIGNOFF_REQUIRE_APPROVAL: v },
+        provider: new FakeProvider(),
+      });
+      expect(config.signoff.requireApproval, v).toBe(true);
+    }
+  });
+
+  // A TYPO MUST NOT TURN THE GATE OFF. "no", "off" and "disabled" all read as
+  // config errors rather than as false: for a gate standing between an
+  // automated email and a family, silently reading a misspelling as "send
+  // everything" is the failure the gate exists to prevent.
+  it('rejects a misspelled SIGNOFF_REQUIRE_APPROVAL instead of reading it as off', async () => {
+    for (const v of ['no', 'off', 'disabled', 'nope']) {
+      const error: unknown = await loadConfig({
+        processEnv: { APP_ENV: 'dev', SIGNOFF_REQUIRE_APPROVAL: v },
+        provider: new FakeProvider(),
+      }).catch((e: unknown) => e);
+      expect(error, v).toBeInstanceOf(ConfigValidationError);
+      expect((error as ConfigValidationError).message, v).toContain('SIGNOFF_REQUIRE_APPROVAL');
+    }
+  });
 });

@@ -102,6 +102,7 @@ describe('runFullSyncPass', () => {
       'service_sync',
       'member_group_sync',
       'lesson_signoff_sync',
+      'lesson_signoff_release',
       'lesson_signoff_check',
       'lesson_signoff_remind',
       'lesson_signoff_file',
@@ -226,6 +227,7 @@ describe('runFullSyncPassParallel', () => {
         'tx_payment_sync',
         'member_group_sync',
         'lesson_signoff_sync',
+        'lesson_signoff_release',
         'lesson_signoff_check',
         'lesson_signoff_remind',
         'lesson_signoff_file',
@@ -311,7 +313,7 @@ describe('runFullSyncPassParallel', () => {
     const summary = await runFullSyncPassParallel(config, { wl, db, now: () => 0 });
 
     // Every pass either ok or failed - none should be missing from the list.
-    expect(summary.passes).toHaveLength(24);
+    expect(summary.passes).toHaveLength(25);
     expect(summary.state).toBe('failed');
     const staff = summary.passes.find((p) => p.job === 'staff_sync');
     expect(staff?.summary?.state).toBe('failed');
@@ -506,9 +508,13 @@ describe('runFullSyncPassParallel - passes that wait (`after`)', () => {
     const find = (job: string) => entries.find((e) => e.job === job);
     expect(find('lesson_signoff_sync')?.after).toEqual(['attendance_sync', 'member_group_sync']);
     expect(find('lesson_signoff_file')?.after).toEqual(['lesson_signoff_check']);
-    // Task 040: the report sheet shows what this run did, so it waits for all four.
+    // Task 044: the release pass goes out between the sync and the report, so a
+    // lesson approved since the last run counts as sent in this month's figures.
+    expect(find('lesson_signoff_release')?.after).toEqual(['lesson_signoff_sync']);
+    // Task 040: the report sheet shows what this run did, so it waits for all five.
     expect(find('lesson_signoff_report')?.after).toEqual([
       'lesson_signoff_sync',
+      'lesson_signoff_release',
       'lesson_signoff_check',
       'lesson_signoff_remind',
       'lesson_signoff_file',
@@ -516,6 +522,7 @@ describe('runFullSyncPassParallel - passes that wait (`after`)', () => {
     // Nothing else waits: the flat wave stays flat.
     expect(entries.filter((e) => e.after !== undefined).map((e) => e.job)).toEqual([
       'lesson_signoff_sync',
+      'lesson_signoff_release',
       'lesson_signoff_file',
       'lesson_signoff_report',
     ]);

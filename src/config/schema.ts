@@ -113,6 +113,29 @@ const booleanFromString = z
   .default('false')
   .transform((v) => v === 'true' || v === '1');
 
+/**
+ * A flag that is ON unless it is explicitly turned off.
+ *
+ * NOT `booleanFromString` with a different default, for two reasons that only
+ * bite a flag pointing this way.
+ *
+ * EMPTY MUST MEAN THE DEFAULT. The GitHub workflow passes an unset secret as
+ * "", and `z.enum` rejects "" - so a deployment that has never heard of this
+ * setting would fail config validation and stop the whole sync. This is the
+ * same trap SIGNOFF_CLASSES records above.
+ *
+ * A TYPO MUST NOT TURN IT OFF. "False", "no", "off" and "disabled" are all
+ * read as errors rather than as false. For a flag whose default is off that
+ * only costs a feature; for a gate standing between an automated email and a
+ * child's parent, silently reading a misspelling as "send everything" is the
+ * failure the gate exists to prevent.
+ */
+const flagDefaultOn = optionalText
+  .refine((v) => v === undefined || ['true', 'false', '1', '0'].includes(v.toLowerCase()), {
+    message: 'must be true, false, 1 or 0',
+  })
+  .transform((v) => v === undefined || v.toLowerCase() === 'true' || v === '1');
+
 const opaqueSecret = filledIn.refine((v) => v.length >= 8, {
   message: 'is too short to be a real credential',
 });
@@ -327,6 +350,21 @@ export const runtimeOptionsSchema = z.object({
     .refine(isTimeZone, {
       message: 'SIGNOFF_TIMEZONE must be an IANA timezone, e.g. America/New_York',
     }),
+  /**
+   * Hold every sign-off until an admin releases it in the portal (task 044).
+   *
+   * ON BY DEFAULT, and that is the point. The 216 student->parent mappings were
+   * entered by hand and the email reaches a family with a child's lesson
+   * details in it, so a deployment that has not been told about this setting
+   * must hold rather than send. Default-off would mean the gate protects only
+   * the environments somebody remembered to configure.
+   *
+   * Off restores task 042's behaviour exactly: the sync emails the parent in
+   * the same pass that sees the attendance. The testing phase ends by setting
+   * this to false and nothing else - no migration, which is why approval is a
+   * column rather than a status value (0086).
+   */
+  SIGNOFF_REQUIRE_APPROVAL: flagDefaultOn,
   // --- Lesson sign-off, phase 3: Google Drive filing -------------------------
   // All optional: until every one is set, lesson_signoff_file is 'skipped' and
   // names what is missing. RUNBOOK.md has the setup. Hosts are configuration.
@@ -424,6 +462,11 @@ export interface SignoffConfig {
   readonly apiKey: string | null;
   /** The studio's IANA timezone, for month-end reminders. */
   readonly timeZone: string;
+  /**
+   * Hold every sign-off until an admin approves it. True unless explicitly off:
+   * a deployment that has not heard of the setting holds rather than sends.
+   */
+  readonly requireApproval: boolean;
   /** Google Drive filing (phase 3). */
   readonly drive: SignoffDriveConfig;
 }

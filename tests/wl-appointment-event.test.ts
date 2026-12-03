@@ -37,6 +37,13 @@ const SIGNOFF: SignoffConfig = {
   apiHost: 'api.example.test',
   apiKey: 'test-jotform-key',
   timeZone: 'America/New_York',
+  // THE FLAG OFF IS TASK 042's BEHAVIOUR, and every assertion in this file was
+  // written against it. Setting it false here rather than reaching for a new
+  // fixture is deliberate: the whole existing suite then stands as the proof
+  // that turning the gate off restores what 042 did, which is one of task
+  // 044's acceptance criteria. The gate ON is covered in
+  // lesson-signoff-approval.test.ts.
+  requireApproval: false,
   drive: {
     oauthHost: null,
     apiHost: null,

@@ -47,6 +47,7 @@ import {
   missingSignoffSettings,
   processLessonSignoff,
 } from './lesson-signoff.js';
+import { approvedUnsent, releaseApprovedLesson } from './lesson-signoff-approval.js';
 import {
   missingSignoffCheckSettings,
   processSubmission,
@@ -1106,6 +1107,63 @@ export function runLessonSignoffSyncPass(
           kind: 'requeue',
           requeueAfterMs: SIGNOFF_SEND_RETRY_MS,
           failure: internalFailure(runId, `sign-off email not sent: ${result.detail}`),
+        };
+      },
+  });
+}
+
+/**
+ * Lesson sign-off, task 044: send the lessons an admin has approved.
+ *
+ * Runs WHETHER OR NOT the gate is on. With SIGNOFF_REQUIRE_APPROVAL off it
+ * finds nothing on a normal day and costs one indexed query - but a lesson
+ * approved while the gate WAS on still goes out, instead of sitting pending
+ * forever because the setting changed under it. Switching the phase off must
+ * not strand the work the phase created.
+ *
+ * Its own pass rather than part of the sync sweep, because the approval is
+ * stored and authoritative: the portal's immediate send is allowed to fail, and
+ * this is what makes that safe. See lesson-signoff-approval.ts.
+ */
+export function runLessonSignoffReleasePass(
+  config: AppConfig,
+  deps: SyncPassDeps = {},
+): Promise<SyncPassSummary> {
+  const missing = missingSignoffSettings(config);
+  if (missing.length > 0) {
+    return Promise.resolve(notConfigured('lesson sign-off release', missing));
+  }
+  const smtp = deps.smtp ?? createSmtpClient(config.smtp);
+  return runPass(config, deps, {
+    jobName: 'lesson_signoff_release',
+    workType: 'lesson_signoff_release',
+    seed: async ({ db, kBusiness, nowIso }) => {
+      const ids = await approvedUnsent(db, kBusiness);
+      await enqueue(
+        db,
+        ids.map((id) => ({
+          work_type: 'lesson_signoff_release',
+          target_key: id,
+          k_business: kBusiness,
+        })),
+        nowIso(),
+      );
+    },
+    makeHandler:
+      ({ db, runId, nowIso }) =>
+      async (item) => {
+        const result = await releaseApprovedLesson(
+          db,
+          smtp,
+          config.signoff,
+          item.target_key,
+          nowIso(),
+        );
+        if (result.kind !== 'send-failed') return { kind: 'done' };
+        return {
+          kind: 'requeue',
+          requeueAfterMs: SIGNOFF_SEND_RETRY_MS,
+          failure: internalFailure(runId, `approved sign-off not sent: ${result.detail}`),
         };
       },
   });
@@ -2601,6 +2659,7 @@ const FULL_SYNC_ORDER: ReadonlyArray<{
   // attendance, session and person rows every pass above has written.
   { job: 'member_group_sync', run: runMemberGroupSyncPass },
   { job: 'lesson_signoff_sync', run: runLessonSignoffSyncPass },
+  { job: 'lesson_signoff_release', run: runLessonSignoffReleasePass },
   // phase 2: read signatures back from Jotform, then remind for the rest.
   { job: 'lesson_signoff_check', run: runLessonSignoffCheckPass },
   { job: 'lesson_signoff_remind', run: runLessonSignoffRemindPass },
@@ -2709,6 +2768,14 @@ export const FULL_SYNC_WAVES: ReadonlyArray<ReadonlyArray<WaveEntry>> = [
       run: runLessonSignoffSyncPass,
       after: ['attendance_sync', 'member_group_sync'],
     },
+    // Task 044. After the sync, so a lesson approved since the last run is
+    // released in the same run that re-reads it - and before the report, so
+    // the month's figures count it as sent rather than awaiting.
+    {
+      job: 'lesson_signoff_release',
+      run: runLessonSignoffReleasePass,
+      after: ['lesson_signoff_sync'],
+    },
     // Phase 2. Concurrent with the check, so a reminder handler re-reads the
     // lesson and waits for any unchecked submission before it sends.
     { job: 'lesson_signoff_check', run: runLessonSignoffCheckPass },
@@ -2728,6 +2795,7 @@ export const FULL_SYNC_WAVES: ReadonlyArray<ReadonlyArray<WaveEntry>> = [
       run: runLessonSignoffReportPass,
       after: [
         'lesson_signoff_sync',
+        'lesson_signoff_release',
         'lesson_signoff_check',
         'lesson_signoff_remind',
         'lesson_signoff_file',

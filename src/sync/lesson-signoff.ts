@@ -564,6 +564,13 @@ export async function isSignoffCandidate(
 
 export type SignoffResult =
   | { readonly kind: 'sent' }
+  /**
+   * The row is written and pending, and SIGNOFF_REQUIRE_APPROVAL is on: an
+   * admin must release it before anything is emailed. A terminal outcome for
+   * this pass, not a failure - lesson-signoff-approval.ts sends it once the
+   * approval is recorded.
+   */
+  | { readonly kind: 'awaiting-approval' }
   | { readonly kind: 'skipped'; readonly reason: SkipReason }
   | { readonly kind: 'already-done' }
   | { readonly kind: 'gone' }
@@ -685,6 +692,19 @@ export async function processLessonSignoff(
   if (lessonId === undefined || lessonId.length === 0) {
     return { kind: 'send-failed', detail: 'lesson_signoff id was not returned by the write' };
   }
+
+  // THE APPROVAL GATE (task 044). Held HERE, after the row is written and after
+  // the recipient has been resolved, which is what makes the hold meaningful:
+  // the queue can show the admin who the form would go to, and a lesson nobody
+  // can be sent is already recorded as skipped above rather than sitting in the
+  // queue as something to release.
+  //
+  // Unconditional while the flag is on, even for a lesson that IS approved.
+  // Sending approved lessons belongs to one place - the release pass - so there
+  // is a single door to re-check attendance and the mapping behind, and no path
+  // where the hourly candidate sweep emails something the release pass thought
+  // it owned.
+  if (signoff.requireApproval) return { kind: 'awaiting-approval' };
 
   // Narrowed by the missing-detail check above.
   const fields: SignoffFields = {
