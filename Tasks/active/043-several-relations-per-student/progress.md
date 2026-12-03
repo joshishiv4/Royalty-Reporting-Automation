@@ -4,16 +4,16 @@
 *Steps to reach the acceptance criteria. Add, reorder, or expand as work clarifies the plan.*
 
 ### Database (migration 0083)
-- [ ] Re-key `app.student_parent` on a surrogate `id`, moving the existing rows rather than recreating them
-- [ ] Unique `(uid, parent_uid)` and unique `(uid, lower(btrim(parent_email)))`, each where the column is not null
-- [ ] Partial unique index on `(uid) where is_recipient` — at most one recipient per student
-- [ ] Check constraint: `is_recipient` only where `app.signoff_can_sign(relationship_type)`
-- [ ] Backfill: every existing row becomes a relationship, and the recipient where its type can sign
-- [ ] `signoff_parent_recipient(uid)` returns the `is_recipient` row — **shape unchanged**, so the sync is untouched
+- [x] Re-key `app.student_parent` on a surrogate `id`, moving the existing rows rather than recreating them
+- [x] Unique `(uid, parent_uid)` and unique `(uid, lower(btrim(parent_email)))`, each where the column is not null
+- [x] Partial unique index on `(uid) where is_recipient` — at most one recipient per student
+- [x] Check constraint: `is_recipient` only where `app.signoff_can_sign(relationship_type)`
+- [x] Backfill: every existing row becomes a relationship, and the recipient where its type can sign
+- [x] `signoff_parent_recipient(uid)` returns the `is_recipient` row — **shape unchanged**, so the sync is untouched
 - [ ] `signoff_admin_roster(...)` reports the recipient's state plus a relationship count
-- [ ] Admin-gated setter to move the recipient flag
-- [ ] Insert default: a `parent` row for a student with no recipient takes the flag
-- [ ] Revoke `anon` by name from anything new in `public`, and assert it (the 0080 lesson)
+- [x] Admin-gated setter to move the recipient flag
+- [x] Insert default: a `parent` row for a student with no recipient takes the flag
+- [x] Revoke `anon` by name from anything new in `public`, and assert it (the 0080 lesson)
 
 ### Portal
 - [ ] Panel lists every relationship, each with its own Remove
@@ -23,13 +23,13 @@
 - [ ] Removing the recipient leaves the student held — no silent promotion
 
 ### Docs and proof
-- [ ] Correct 0075's header, DATA-MODEL and ARCHITECTURE, which all say one row per student
+- [x] Correct 0075's header, DATA-MODEL and ARCHITECTURE, which all say one row per student
 - [ ] Every guarantee proven by mutation; `npm run verify` passes in both repos
 
 ## Last step
 *One line summary of where work paused. Updated whenever a session ends.*
 
-Branch `features/HRRAFEBAV-181` cut from `dev` in both repos; reading 0075 and 0082 before writing the migration.
+Database half done and committed (0083 plus the doc corrections). Portal foundation done: types, three helpers, tests, mutation. The list UI is next, and needs 0083 applied before it can read anything.
 
 ## Blockers
 *Anything preventing progress. Empty when there are none.*
@@ -46,3 +46,8 @@ a decision is made, or a blocker is encountered. Newest entries at the bottom.*
 ### 2026-12-03
 - `features/HRRAFEBAV-178` merged to `dev` in both repos (sync PR #61, portal PR #28), so `dev` now carries migrations 0075–0082 and the admin page. Branch `features/HRRAFEBAV-181` cut from `dev` in both repos, upstream deliberately unset so a bare `git push` cannot reach `dev`.
 - Moved to active.
+- Wrote `0083`: surrogate key, two duplicate-relationship indexes, the one-recipient partial unique, the can-sign check, the backfill, the default-recipient trigger, `signoff_student_relations()`, `signoff_set_recipient()`, and guards over permanent invariants only.
+- **Decision taken, worth confirming:** the studio’s "the mail send to relationship type is parent" is implemented as a default over **any** type `signoff_can_sign()` accepts, not the literal `parent` alone — otherwise a guardian-only student is recorded, eligible, and still waiting forever on a second action the page gives no reason to perform.
+- Corrected 0075’s header, table comment and uid comment, plus DATA-MODEL and ARCHITECTURE. 0075 is "safe to re-run", so a stale comment there would have been *reinstated on the table* by a re-run rather than merely left wrong.
+- Portal: `RelationshipRow`, `relationship_count` on `RosterRow`, `relationshipMore()`, `recipientOf()`, `removalLeavesNoRecipient()`. 95 tests, five mutations red — one exposed a missing case where the recipient is already gone and removing a sibling must not warn.
+- Sync repo: 1174 tests, lint and typecheck clean. Portal: 95 tests, typecheck and build clean. **0083 is unapplied and has never run against a database.**
