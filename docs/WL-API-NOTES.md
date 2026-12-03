@@ -813,6 +813,19 @@ accepted with `scheme: "sha256-hex-text/without-meta-php"`:
   arrived as consecutive `k_appointment`s, each re-read as Booked (`not-attended`). So
   the topic means "an appointment changed", not "attendance changed" — which is why the
   webhook always re-reads the visit rather than trusting the topic or the body.
+- **Attendance ALSO fires a SECOND topic: `client.appointment.schedule.status_updated`**
+  (measured 3 Dec 2026, 12:50 UTC). A lesson marked attended in the back office relayed
+  six deliveries in twenty minutes, every one of them under `...status_updated`; only an
+  earlier delivery that day carried `...updated`. The gate accepted `...updated` alone, so
+  all six were answered 200, logged `wl_webhook_received`, and dropped — and because the
+  gate returned before logging, the drop left no line at all. The 1 Dec measurement above
+  is not wrong: WL fires **either** topic for an attendance change, so a gate must accept
+  both. `WL_APPOINTMENT_TOPICS` now lists both, and an unlisted topic logs
+  `wl_webhook_not_acted {reason: "other-topic", topic}`.
+- **A topic is still not evidence of anything.** `...status_updated` arrives for status
+  changes that are not attendance too. The visit is re-read from WL and judged by
+  `isSignoffCandidate` either way, so widening the topic list cannot send a wrong email —
+  it only decides whether we bother to look.
 
 `wlSignatureScheme` now accepts exactly these two schemes; the other five candidates are
 gone.

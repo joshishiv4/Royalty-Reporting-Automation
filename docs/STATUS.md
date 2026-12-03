@@ -1,7 +1,7 @@
 # Status and plan
 
 Last updated **3 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry and the chosen-recipient entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+than none, because it is believed. (The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry and the hourly-backstop entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -32,6 +32,50 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 **What is left is the calculation itself.** Everything above is input. The royalty
 number — the thing the project is named for — has not been written. See "Not
 started" below.
+
+### The webhook dropped every attendance change, 3 Dec 2026 - fixed in code, not yet deployed
+
+**A lesson marked attended produced no sign-off, and no log line said why.** The
+approvals queue showed "No lesson is waiting for approval" while six webhook
+deliveries arrived in twenty minutes. Measured on live:
+
+- Every delivery was `wl_webhook_received`, `business: "ours"`, topic
+  **`client.appointment.schedule.status_updated`**.
+- The gate in `api/wellnessliving-webhook.ts` compared against a single string,
+  `client.appointment.schedule.updated` — the topic task 041 measured on 30 Nov.
+  Every `status_updated` delivery was answered 200 and returned on, so stage 2
+  never ran.
+- **The return came before any logging**, so a dropped delivery and one that had
+  been acted on were indistinguishable in the log: `wl_webhook_received` and
+  nothing after it. That is what made this cost a day to find rather than a minute.
+
+Fixed by `WL_APPOINTMENT_TOPICS` — both topics — and by always logging
+`wl_webhook_not_acted {reason: "other-topic" | "other-business", topic}`. Widening
+the list cannot send a wrong email: the body is only a trigger, and the visit is
+re-read from WL and judged by `isSignoffCandidate` either way.
+
+**Why both topics and not just the new one.** On 1 Dec an attendance change
+arrived as `...updated` and stage 2 sent the form (recorded in WL-API-NOTES). WL
+fires either topic for an attendance change, so a gate that swapped one string for
+the other would have broken what worked.
+
+### The hourly backstop is failing too, 3 Dec 2026 - NOT fixed, needs an index
+
+**With the webhook fixed, the backstop behind it is still down.** From `sync_run`:
+
+| job                     | started (3 Dec UTC) | state      | error                                                                  |
+| ----------------------- | ------------------- | ---------- | ---------------------------------------------------------------------- |
+| `lesson_signoff_sync`   | 11:26:05            | **failed** | `SupabaseError: 57014: canceling statement due to statement timeout [table=attendance]` |
+| `lesson_signoff_report` | 11:26:18            | **failed** | the same timeout, reached through the sheet                            |
+
+The candidate query over `attendance` cannot complete inside the statement
+timeout, so no `pending` row is written by the hourly pass either. Nothing has run
+since 11:26 UTC. This is the same `attendance` table that bloat has already cost
+this project twice (see the 27 Nov entry); it needs an index measured against the
+live row counts, which is its own piece of work and is not done here.
+
+**Until it lands, the webhook is the only path that creates a sign-off row.** Say
+so rather than assuming the hourly pass will catch up — it will not.
 
 ### `sync_queue` is bloated, 27 Nov 2026 - written, `VACUUM FULL` not run, `0074` not applied
 

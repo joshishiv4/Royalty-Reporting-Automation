@@ -42,12 +42,34 @@ import {
  * candidate query applies, asked before processLessonSignoff - which on its own
  * would email a non-SDC student, an excluded class or an old lesson.
  *
- * Only the appointment topic is acted on. Classes are 11 of 4,423 sessions here,
- * and their topic has not been seen yet.
+ * Only the appointment topics are acted on. Classes are 11 of 4,423 sessions
+ * here, and their topic has not been seen yet.
  */
 
-/** The topic real appointment deliveries arrive under (measured 30 Nov 2026). */
-export const WL_APPOINTMENT_TOPIC = 'client.appointment.schedule.updated';
+/**
+ * The topics an appointment delivery is acted on under.
+ *
+ * TWO, NOT ONE (3 Dec 2026). Task 041 measured `...schedule.updated` on 30 Nov
+ * and gated on that one string. Marking a lesson ATTENDED - the event this whole
+ * path exists for - fires `...schedule.status_updated` instead, so every
+ * attendance change was answered 200, logged `wl_webhook_received`, and
+ * silently dropped. The lesson marked attended at 12:50 UTC on 3 Dec never
+ * reached stage 2.
+ *
+ * WIDENING THIS CANNOT SEND A WRONG EMAIL. The body is a trigger and supplies
+ * two ids; the visit is re-read from WL and judged by isSignoffCandidate, the
+ * hourly pass's own rules. A topic that carries no appointment ids is logged
+ * `wl_webhook_not_acted` with reason 'no-appointment-ids' and does nothing.
+ */
+export const WL_APPOINTMENT_TOPICS: readonly string[] = [
+  'client.appointment.schedule.updated',
+  'client.appointment.schedule.status_updated',
+];
+
+/** Whether a delivery's `x-topic` is one stage 2 acts on. */
+export function isAppointmentTopic(topic: string | null): boolean {
+  return topic !== null && WL_APPOINTMENT_TOPICS.includes(topic);
+}
 
 /** The sign-off job's lock, held by the webhook only around one send. */
 const SIGNOFF_JOB = 'lesson_signoff_sync';
