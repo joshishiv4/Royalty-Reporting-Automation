@@ -4,10 +4,12 @@ import type { MailEnvelope, SmtpClient } from '../src/notify/smtp.js';
 import type { SupabaseClient } from '../src/supabase/client.js';
 import {
   approvedUnsent,
+  awaitingApproval,
   releaseApprovedLesson,
   type ReleaseResult,
 } from '../src/sync/lesson-signoff-approval.js';
 import type { ParentMapping } from '../src/sync/lesson-signoff.js';
+import { assertSelectAllQuery } from './helpers/fake-postgrest.js';
 
 const K_BUSINESS = '111111';
 const NOW = '2026-12-03T14:00:00.000Z';
@@ -103,11 +105,18 @@ function fakeDb(w: World) {
     if (table === 'lesson_signoff') {
       const id = eq(q, 'id');
       if (id !== undefined) return w.signoff.filter((r) => r.id === id);
-      // approvedUnsent: pending AND approved.
+      // The two opposite reads this module makes: approvedUnsent wants pending
+      // AND approved, awaitingApproval wants pending AND NOT approved. Both
+      // filters are honoured here, because a fake that ignores one of them
+      // cannot tell the two queues apart - and they are defined as opposites.
       const pending = q.includes('status=eq.pending');
       const approved = q.includes('approved_at=not.is.null');
+      const unapproved = /(?:^|&)approved_at=is.null/.test(q);
       return w.signoff.filter(
-        (r) => (!pending || r.status === 'pending') && (!approved || r.approved_at !== null),
+        (r) =>
+          (!pending || r.status === 'pending') &&
+          (!approved || r.approved_at !== null) &&
+          (!unapproved || r.approved_at === null),
       );
     }
     if (table === 'attendance') {
@@ -119,7 +128,10 @@ function fakeDb(w: World) {
   };
   const db = {
     select: vi.fn((t: string, q: string) => Promise.resolve(read(t, q))),
-    selectAll: vi.fn((t: string, q: string) => Promise.resolve(read(t, q))),
+    selectAll: vi.fn((t: string, q: string) => {
+      assertSelectAllQuery(t, q);
+      return Promise.resolve(read(t, q));
+    }),
     rpc: vi.fn((fn: string, args: Record<string, unknown>) =>
       Promise.resolve(
         fn === 'signoff_parent_recipient' ? (w.parents[String(args['p_uid'])] ?? null) : null,
@@ -426,5 +438,83 @@ describe('releaseApprovedLesson - the chosen recipient (task 045)', () => {
     });
     // Still releasable: a failed test send must not consume the lesson.
     expect(updates).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// awaitingApproval - the queue the page is built from
+// ---------------------------------------------------------------------------
+
+/**
+ * UNTESTED UNTIL NOW, AND IT SHIPPED BROKEN BECAUSE OF IT (3 Dec 2026).
+ *
+ * The queue read asked `selectAll` for a bounded page. `selectAll` pages with
+ * its own limit and offset, so it refuses a query carrying one - it threw a
+ * SupabaseError before a single request left the process, the route turned that
+ * into a 500, and the portal showed "the royalty service refused this portal's
+ * request" on every load. The approvals page had never worked.
+ *
+ * Nothing caught it: the endpoint's tests mock this function out, the fakes
+ * were looser than the real client, and this function had no test of its own.
+ * All three are fixed here - the fakes now assert what the client asserts, and
+ * the queue reader is exercised rather than stubbed.
+ */
+describe('awaitingApproval - the queue', () => {
+  const waiting = () => world({ signoff: [row({ approved_at: null })] });
+
+  it('returns the lessons an admin has not released yet', async () => {
+    const { db } = fakeDb(waiting());
+
+    const queue = await awaitingApproval(db, K_BUSINESS, SIGNOFF);
+
+    expect(queue).toHaveLength(1);
+    expect(queue[0]).toMatchObject({
+      id: LESSON_ID,
+      student_name: 'Test Student',
+      lesson_date: 'Tuesday, November 24, 2026',
+      lesson_time: '5:30 PM',
+      parent_email: 'parent@example.test',
+      approved_at: null,
+    });
+  });
+
+  // THE BUG. A bounded queue cannot be read with selectAll, which sets its own
+  // limit and offset; the fakes assert that rule exactly as the client does, so
+  // reaching for the wrong method fails here rather than in production.
+  it('reads one bounded page rather than paging the whole table', async () => {
+    const { db, queries } = fakeDb(waiting());
+
+    await awaitingApproval(db, K_BUSINESS, SIGNOFF, 200);
+
+    const read = queries.find((q) => q.startsWith('lesson_signoff?'));
+    expect(read).toContain('limit=200');
+    expect(read).toContain('status=eq.pending');
+    expect(read).toContain('approved_at=is.null');
+  });
+
+  it('hands the portal the finished link, built by the sender', async () => {
+    const { db } = fakeDb(waiting());
+
+    const queue = await awaitingApproval(db, K_BUSINESS, SIGNOFF);
+
+    // The SAME builder the send uses: a second builder in the portal could
+    // drift, and then the admin approves a link that is not the one emailed.
+    expect(queue[0]?.url).toContain(`&fi=ISS&lessonId=${LESSON_ID}`);
+  });
+
+  it('lists a lesson with nobody mapped rather than hiding it', async () => {
+    const { db } = fakeDb({ ...waiting(), parents: {} });
+
+    const queue = await awaitingApproval(db, K_BUSINESS, SIGNOFF);
+
+    // A lesson the admin cannot release is still something they need to see.
+    expect(queue).toHaveLength(1);
+    expect(queue[0]?.parent_email).toBeNull();
+  });
+
+  it('leaves out a lesson somebody has already approved', async () => {
+    const { db } = fakeDb(world());
+
+    expect(await awaitingApproval(db, K_BUSINESS, SIGNOFF)).toEqual([]);
   });
 });

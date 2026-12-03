@@ -230,7 +230,17 @@ export async function awaitingApproval(
   signoff: SignoffConfig,
   limit = 200,
 ): Promise<AwaitingLesson[]> {
-  const rows = await db.selectAll<ApprovalRow>(
+  // `select`, NOT `selectAll`. selectAll pages until a short page comes back
+  // and sets its own limit and offset to do it, so it REFUSES a query that
+  // carries a limit of its own - a bounded queue is the one thing it cannot
+  // express. Calling it with `limit=` threw a SupabaseError before a single
+  // request left the process, which the route turned into a 500 and the portal
+  // showed as "the royalty service refused this portal's request".
+  //
+  // One request with a limit is also what this read actually wants: the queue
+  // is a page an admin reads by hand, and far more than `limit` rows is a
+  // backlog to be counted, not a list to be rendered.
+  const rows = await db.select<ApprovalRow>(
     'lesson_signoff',
     `k_business=eq.${kBusiness}&status=eq.pending&approved_at=is.null` +
       `&select=${RELEASE_COLUMNS},approved_at&order=dt_start_utc.asc&limit=${String(limit)}`,

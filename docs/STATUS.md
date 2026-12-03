@@ -865,6 +865,28 @@ why it is shaped that way.
 
 ## In progress
 
+### The approvals queue never loaded, and nothing caught it (3 Dec 2026)
+
+`awaitingApproval` read the queue with `selectAll` and a `limit=`. `selectAll`
+pages with its own limit and offset, so it REFUSES a query carrying one: it
+threw a `SupabaseError` before a single request left the process, the route
+turned that into a 500, and the portal showed "the royalty service refused this
+portal's request" on every load. **The page had never worked** — the gate was
+holding lessons with no way to release them.
+
+Three things had to line up for this to ship, and all three are fixed:
+
+- `awaitingApproval` had **no test of its own**. It has five now.
+- The endpoint's tests **mock it out**, so they proved the route and nothing else.
+- The fakes were **looser than the real client** — they accepted a `selectAll`
+  query the client rejects. `assertSelectAllQuery` now holds both fakes to the
+  client's own rule, and the approval fake honours `approved_at=is.null` so the
+  two opposite queues can be told apart.
+
+A fake looser than the thing it stands in for is not a test double; it is a
+second implementation with different rules, and the tests then describe it
+rather than the system.
+
 ### A sign-off can be pointed at a chosen address, so one lesson can be verified without emailing a family (3 Dec 2026)
 
 Task 045 (`Tasks/active/045-signoff-test-recipient/`), asked for directly during

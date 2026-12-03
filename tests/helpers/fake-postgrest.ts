@@ -1,3 +1,21 @@
+/**
+ * The REAL client refuses these two shapes, so every fake here must too.
+ *
+ * selectAll pages with its own limit and offset, so a query carrying either is
+ * rejected before a request is made - and a fake that accepted one let
+ * `awaitingApproval` ship a queue read that threw on every call in production
+ * while every test passed. A fake looser than the thing it stands in for is
+ * not a test double, it is a second implementation with different rules.
+ */
+export function assertSelectAllQuery(table: string, query: string): void {
+  if (!query.includes('order=')) {
+    throw new Error(`selectAll(${table}) requires an order=`);
+  }
+  if (/(?:^|&)limit=/.test(query)) {
+    throw new Error(`selectAll(${table}) sets its own limit; remove it from the query`);
+  }
+}
+
 import type { SupabaseClient } from '../../src/supabase/client.js';
 
 /**
@@ -62,7 +80,10 @@ export function fakePostgrest(
 
   const db = {
     select: (t: string, q = '') => Promise.resolve(read(t, q)),
-    selectAll: (t: string, q = '') => Promise.resolve(read(t, q)),
+    selectAll: (t: string, q = '') => {
+      assertSelectAllQuery(t, q);
+      return Promise.resolve(read(t, q));
+    },
     upsert: (t: string, rows: Row[], o: { onConflict: string }) => {
       writes.push({ op: 'upsert', table: t, rows });
       const keys = o.onConflict.split(',');
