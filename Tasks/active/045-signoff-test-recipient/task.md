@@ -57,6 +57,14 @@ alternative was put forward and rejected.
   falling back to the parent is the one unacceptable behaviour: the admin would
   believe they were testing while a real family received the form.
 
+- **The chosen address is stored WITH the approval, not passed to the send.**
+  Found while wiring the portal. 0086 makes the stored approval authoritative
+  and the HTTP send an optimisation, so an address living only in the call is
+  outside the backstop: the approval would be recorded, the call would time out
+  on a cold start, and the hourly pass would email the **mapped parent** while
+  the portal said the test send was queued. The failure the feature exists to
+  prevent, an hour late, through the mechanism meant to make it safe.
+
 - **Where it went is recorded, because it is no longer derivable.** `0070`
   deliberately did not store the recipient — the address could always be rebuilt
   from the mapping. An override breaks that, and `status = 'sent'` stops
@@ -86,14 +94,14 @@ does today, mapping corrections included.
 
 | Repository | Change |
 |---|---|
-| sync | `0087`: `lesson_signoff.sent_to` |
+| sync | `0087`: `lesson_signoff.sent_to`, and `signoff_approve(uuid, varchar)` |
 | sync | `SIGNOFF_ALLOW_TEST_RECIPIENT`, `flagDefaultOff`, and the mapping in `config/index.ts` |
-| sync | `releaseApprovedLesson`: optional `overrideTo`, records `sent_to` |
+| sync | `releaseApprovedLesson` reads `sent_to` off the row; `override-not-allowed` when the flag is off |
 | sync | `processReminder`: prefer `sent_to` over the live mapping |
-| sync | `api/signoff-approval.ts`: expose the flag on GET, honour or refuse `to=` on POST |
+| sync | `api/signoff-approval.ts`: expose the flag on GET. The recipient is NOT a parameter here |
 | sync | `.github/workflows/sync-run.yml`: pass both sign-off flags |
 | portal | the address field, rendered only when the service says it is allowed |
-| portal | the proxy route passes `to` through |
+| portal | the proxy route passes `p_to` to `signoff_approve` |
 
 ## Acceptance criteria
 

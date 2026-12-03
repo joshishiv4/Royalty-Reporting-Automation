@@ -51,6 +51,7 @@ interface SignoffRow {
   readonly teacher_name: string | null;
   readonly course_code: string;
   readonly fi_title: string | null;
+  readonly sent_to: string | null;
 }
 
 function row(over: Partial<SignoffRow> = {}): SignoffRow {
@@ -67,6 +68,7 @@ function row(over: Partial<SignoffRow> = {}): SignoffRow {
     teacher_name: 'Test Teacher',
     course_code: 'MUSIC FOR EVERYONE - LIVE PERFORMANCE INSTRUCTION - 60 MINUTES',
     fi_title: 'ISS',
+    sent_to: null,
     ...over,
   };
 }
@@ -315,92 +317,110 @@ describe('releaseApprovedLesson - a failed send', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Task 045: the send pointed at an address an admin typed
+// Task 045: a lesson an admin addressed somewhere other than the parent
 // ---------------------------------------------------------------------------
 
-const releaseTo = (
+/** The same deployment, with the chosen recipient allowed. */
+const ALLOWING: SignoffConfig = { ...SIGNOFF, allowTestRecipient: true };
+
+const releaseWith = (
   db: SupabaseClient,
   smtp: SmtpClient,
-  to: string | null,
-  id = LESSON_ID,
-): Promise<ReleaseResult> => releaseApprovedLesson(db, smtp, SIGNOFF, id, NOW, to);
+  signoff: SignoffConfig,
+): Promise<ReleaseResult> => releaseApprovedLesson(db, smtp, signoff, LESSON_ID, NOW);
+
+/** A lesson the admin addressed to themselves when they approved it. */
+const addressed = () => world({ signoff: [row({ sent_to: 'tester@example.test' })] });
 
 describe('releaseApprovedLesson - the chosen recipient (task 045)', () => {
-  it('emails the chosen address instead of the parent', async () => {
-    const { db } = fakeDb(world());
+  it('emails the address on the row instead of the parent', async () => {
+    const { db } = fakeDb(addressed());
     const { smtp, sent } = fakeSmtp();
 
-    expect(await releaseTo(db, smtp, 'tester@example.test')).toEqual({ kind: 'sent' });
+    expect(await releaseWith(db, smtp, ALLOWING)).toEqual({ kind: 'sent' });
 
     expect(sent).toHaveLength(1);
     expect(sent[0]?.to).toBe('tester@example.test');
-    // Nothing else moved. This is the whole point of running the real flow:
-    // the tester receives the message the parent would have received.
+    // Nothing else moved. That is the point of running the real flow: the
+    // tester receives the message the parent would have received.
     expect(sent[0]?.text).toContain('Date: Tuesday, November 24, 2026');
     expect(sent[0]?.text).toContain(`&fi=ISS&lessonId=${LESSON_ID}`);
   });
 
-  it('records where it went, so a sent row can still say to whom', async () => {
-    const { db, updates } = fakeDb(world());
+  // THE CRITERION. A deployment that does not allow a chosen recipient refuses
+  // the lesson outright. It must NOT send to the parent instead - that is the
+  // form going somewhere the admin did not choose, through the backstop that
+  // exists to make their click safe.
+  it('refuses when the deployment does not allow it, and does NOT fall back to the parent', async () => {
+    const { db, updates } = fakeDb(addressed());
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await releaseWith(db, smtp, SIGNOFF)).toEqual({ kind: 'override-not-allowed' });
+
+    expect(sent).toHaveLength(0);
+    expect(updates).toEqual([]);
+  });
+
+  it('does not rewrite sent_to on the send - the approval already put it there', async () => {
+    const { db, updates } = fakeDb(addressed());
     const { smtp } = fakeSmtp();
 
-    await releaseTo(db, smtp, 'tester@example.test');
+    await releaseWith(db, smtp, ALLOWING);
 
     expect(updates).toEqual([
       {
-        patch: { status: 'sent', sent_at: NOW, sent_to: 'tester@example.test' },
+        patch: { status: 'sent', sent_at: NOW },
         query: `id=eq.${LESSON_ID}&status=eq.pending`,
       },
     ]);
   });
 
-  it('leaves sent_to unwritten for an ordinary send, so null still means "the mapping"', async () => {
-    const { db, updates } = fakeDb(world());
-    const { smtp } = fakeSmtp();
+  it('emails the parent when the approval chose nobody, flag on or off', async () => {
+    for (const signoff of [SIGNOFF, ALLOWING]) {
+      const { db } = fakeDb(world());
+      const { smtp, sent } = fakeSmtp();
 
-    await releaseTo(db, smtp, null);
-
-    // Not `sent_to: null` - the key is absent. A reminder reads null as "resolve
-    // the mapping fresh", and writing the column on every send would freeze the
-    // first address and disable the correction that behaviour exists for.
-    expect(updates[0]?.patch).toEqual({ status: 'sent', sent_at: NOW });
-    expect(updates[0]?.patch).not.toHaveProperty('sent_to');
+      expect(await releaseWith(db, smtp, signoff)).toEqual({ kind: 'sent' });
+      expect(sent[0]?.to).toBe('parent@example.test');
+    }
   });
 
   it('still refuses a lesson WL no longer marks attended', async () => {
-    const { db, updates } = fakeDb(world({ attendance: { v1: '1' } }));
+    const { db, updates } = fakeDb({ ...addressed(), attendance: { v1: '1' } });
     const { smtp, sent } = fakeSmtp();
 
-    // The override changes where a form goes, never whether it may go. A lesson
-    // that did not happen is not sent anywhere - a tester's inbox included.
-    expect(await releaseTo(db, smtp, 'tester@example.test')).toEqual({ kind: 'not-attended' });
+    // The chosen address says where a form goes, never whether it may go. A
+    // lesson that did not happen is not sent anywhere - a tester's inbox too.
+    expect(await releaseWith(db, smtp, ALLOWING)).toEqual({ kind: 'not-attended' });
     expect(sent).toHaveLength(0);
     expect(updates).toEqual([]);
   });
 
   it('still refuses a student with nobody who may sign', async () => {
-    const { db } = fakeDb(world({ parents: {} }));
+    const { db } = fakeDb({ ...addressed(), parents: {} });
     const { smtp, sent } = fakeSmtp();
 
-    // Re-check 2 asks whether anybody may sign for this student, which an
-    // override does not answer: the signature still has to come from a parent.
-    expect(await releaseTo(db, smtp, 'tester@example.test')).toEqual({ kind: 'no-parent' });
+    // Re-check 2 asks whether anybody may sign for this student, which a chosen
+    // address does not answer: the signature still has to come from a parent.
+    expect(await releaseWith(db, smtp, ALLOWING)).toEqual({ kind: 'no-parent' });
     expect(sent).toHaveLength(0);
   });
 
   it('still refuses a lesson nobody approved', async () => {
-    const { db } = fakeDb(world({ signoff: [row({ approved_at: null })] }));
+    const { db } = fakeDb(
+      world({ signoff: [row({ sent_to: 'tester@example.test', approved_at: null })] }),
+    );
     const { smtp, sent } = fakeSmtp();
 
-    expect(await releaseTo(db, smtp, 'tester@example.test')).toEqual({ kind: 'not-due' });
+    expect(await releaseWith(db, smtp, ALLOWING)).toEqual({ kind: 'not-due' });
     expect(sent).toHaveLength(0);
   });
 
   it('does not mark the lesson sent when the chosen address bounces', async () => {
-    const { db, updates } = fakeDb(world());
+    const { db, updates } = fakeDb(addressed());
     const { smtp } = fakeSmtp(false);
 
-    expect(await releaseTo(db, smtp, 'tester@example.test')).toEqual({
+    expect(await releaseWith(db, smtp, ALLOWING)).toEqual({
       kind: 'send-failed',
       detail: 'relay refused',
     });

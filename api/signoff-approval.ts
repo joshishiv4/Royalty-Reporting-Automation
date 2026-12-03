@@ -10,9 +10,15 @@ import { missingSignoffSettings } from '../src/sync/lesson-signoff.js';
 /**
  * The approval queue, and the immediate send (task 044, HRRAFEBAV-183).
  *
- *   GET  /api/signoff-approval                  → the lessons awaiting an admin
- *   POST /api/signoff-approval?id=<id>          → send that one now
- *   POST /api/signoff-approval?id=<id>&to=<addr> → send it to <addr> instead
+ *   GET  /api/signoff-approval          → the lessons awaiting an admin
+ *   POST /api/signoff-approval?id=<id>  → send that one now
+ *
+ * THE RECIPIENT IS NOT A PARAMETER HERE. An admin who chose an address instead
+ * of the mapped parent had it stored with the approval (0087, task 045), so
+ * this route sends one lesson and the row says where. Passing it in the call
+ * would put it outside the stored approval that `lesson_signoff_release` falls
+ * back on - and a timed-out call would then be released to the PARENT by that
+ * backstop, which is the failure the whole feature exists to prevent.
  *
  * WHY THE SERVICE OWNS THIS AND NOT THE PORTAL. SMTP, the email body and the
  * prefilled Jotform link all live here. A second link builder in the portal
@@ -78,14 +84,6 @@ function readParam(req: HttpRequest, name: string): string | null {
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * An override address must look like an address, for the same reason: it is
- * written into a PostgREST payload and read by SMTP. Deliberately the same
- * shape SIGNOFF_TO is checked against in the config schema - one definition of
- * "looks like an email" in this service, not two that can disagree.
- */
-const EMAIL = /^[^\s@]+@[^\s@]+$/;
-
 export default async function handler(req: HttpRequest, res: HttpResponse): Promise<void> {
   res.setHeader('Cache-Control', 'no-store');
 
@@ -107,16 +105,10 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
   }
 
   const id = readParam(req, 'id');
-  const overrideTo = readParam(req, 'to');
   const sending = req.method === 'POST';
 
   if (sending && (id === null || !UUID.test(id))) {
     res.status(400).json({ ok: false, error: 'a lesson id is required' });
-    return;
-  }
-
-  if (sending && overrideTo !== null && !EMAIL.test(overrideTo)) {
-    res.status(400).json({ ok: false, error: 'the address to send to is not an email address' });
     return;
   }
 
@@ -150,20 +142,6 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
       return;
     }
 
-    // REFUSED, NEVER QUIETLY IGNORED. Dropping the parameter and sending to the
-    // parent instead would be the one unacceptable failure here: the admin
-    // believes they are testing, and a real family receives the form. So a
-    // caller that asks for something this deployment does not allow is told so,
-    // and NOTHING is sent - the lesson stays in the queue, still releasable.
-    if (overrideTo !== null && !config.signoff.allowTestRecipient) {
-      res.status(403).json({
-        ok: false,
-        error: 'sending to a chosen address is not enabled on this deployment',
-        setting: 'SIGNOFF_ALLOW_TEST_RECIPIENT',
-      });
-      return;
-    }
-
     const smtp = createSmtpClient(config.smtp);
     const result = await releaseApprovedLesson(
       db,
@@ -171,11 +149,11 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
       config.signoff,
       id as string,
       new Date().toISOString(),
-      overrideTo,
     );
 
     // A SEND THAT DID NOT HAPPEN IS NOT A SERVER ERROR, except for 'send-failed'.
-    // 'not-due', 'not-attended', 'no-parent' and 'missing-detail' are answers
+    // 'not-due', 'not-attended', 'no-parent', 'missing-detail' and
+    // 'override-not-allowed' are answers
     // about the lesson, and the portal shows each one to the admin as itself -
     // 500 for all of them would turn "this lesson is no longer attended" into
     // "something went wrong", which is the message that gets ignored.

@@ -69,6 +69,13 @@ export type ReleaseResult =
   | { readonly kind: 'no-parent' }
   /** A snapshotted field the form needs is missing. */
   | { readonly kind: 'missing-detail' }
+  /**
+   * The approval chose an address instead of the mapped parent, and this
+   * deployment does not allow that (task 045). NOTHING IS SENT - not to the
+   * chosen address, and emphatically not to the parent instead, which would be
+   * the form going somewhere the admin did not choose.
+   */
+  | { readonly kind: 'override-not-allowed' }
   | { readonly kind: 'send-failed'; readonly detail: string };
 
 interface ApprovalRow extends ReminderRow {
@@ -87,15 +94,6 @@ export async function releaseApprovedLesson(
   signoff: SignoffConfig,
   lessonId: string,
   nowIso: string,
-  /**
-   * An address to email INSTEAD of the mapped parent (task 045), or null for
-   * the parent. Changes where the form goes and nothing else: every re-check
-   * below still runs, the link is built by the same builder, and the row still
-   * moves to 'sent'. A lesson sent this way is consumed - the parent will not
-   * receive it later - which is why the endpoint only accepts an override when
-   * SIGNOFF_ALLOW_TEST_RECIPIENT is on.
-   */
-  overrideTo: string | null = null,
 ): Promise<ReleaseResult> {
   const rows = await db.select<ApprovalRow>(
     'lesson_signoff',
@@ -135,6 +133,17 @@ export async function releaseApprovedLesson(
     return { kind: 'no-parent' };
   }
 
+  // RE-CHECK 4: may this deployment send anywhere but the mapped parent?
+  //
+  // Enforced HERE rather than at the endpoint, so it covers the hourly release
+  // pass as well as the immediate send. A deployment with the flag off refuses
+  // the lesson outright - it does NOT quietly send to the parent instead, which
+  // would be the form going somewhere the admin did not choose, through the
+  // backstop that exists to make their click safe.
+  if (row.sent_to !== null && !signoff.allowTestRecipient) {
+    return { kind: 'override-not-allowed' };
+  }
+
   const fields = fieldsOf(row);
   if (fields === null) return { kind: 'missing-detail' };
 
@@ -144,11 +153,15 @@ export async function releaseApprovedLesson(
     kVisit: row.k_visit,
     url: buildPrefillUrl(signoff, fields),
   });
-  // The parent is STILL resolved above even when an override is set: re-check 2
-  // asks whether anybody may sign for this student, which an override does not
-  // answer. Only the destination changes here.
+  // WHERE IT GOES. `sent_to` is set only when an admin chose an address at
+  // approval time (0087); the parent is STILL resolved above in that case,
+  // because re-check 2 asks whether anybody may sign for this student and a
+  // chosen address does not answer that. Only the destination changes.
+  //
+  // Read from the ROW rather than passed in, so the hourly pass and the
+  // send-now endpoint cannot disagree about where one approval was addressed.
   const result = await smtp.send({
-    to: overrideTo ?? recipient.email,
+    to: row.sent_to ?? recipient.email,
     subject: mail.subject,
     text: mail.text,
   });
@@ -156,14 +169,13 @@ export async function releaseApprovedLesson(
 
   // `status=eq.pending` in the filter, so two runs racing each other cannot
   // both claim the send - the second update matches nothing.
-  // `sent_to` ONLY for an override (0087). Left null for an ordinary send, so
-  // null keeps meaning "the mapped parent, resolved fresh" - which is what the
-  // reminder ladder then does, and why a corrected mapping still redirects it.
+  // `sent_to` is not written here - the approval already put it there, or left
+  // it null. Null keeps meaning "the mapped parent, resolved fresh", which is
+  // what the reminder ladder then does, and why a corrected mapping still
+  // redirects it.
   await db.update(
     'lesson_signoff',
-    overrideTo === null
-      ? { status: 'sent', sent_at: nowIso }
-      : { status: 'sent', sent_at: nowIso, sent_to: overrideTo },
+    { status: 'sent', sent_at: nowIso },
     `id=eq.${lessonId}&status=eq.pending`,
   );
   return { kind: 'sent' };

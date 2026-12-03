@@ -873,26 +873,36 @@ and the only way to prove it was to email a real household first. Now the
 approvals page can carry an address field: type an address, press Send, and the
 **real** flow runs with the email going there instead of to the mapped parent.
 
-**Built:** `0087` (`sent_to`), `SIGNOFF_ALLOW_TEST_RECIPIENT` through
-`flagDefaultOff` and both halves of `src/config/index.ts`, the `overrideTo`
-parameter on `releaseApprovedLesson`, the `sent_to` preference in
-`processReminder`, `?to=` on `api/signoff-approval.ts` with its refusal, and the
-two sign-off flags finally passed in `sync-run.yml`. 20 tests; five mutations
-red, including turning the refusal into a silent fallback to the parent.
+**Built:** `0087` (`sent_to`, and `signoff_approve` recreated as
+`(uuid, varchar default null)`), `SIGNOFF_ALLOW_TEST_RECIPIENT` through
+`flagDefaultOff` and **both** halves of `src/config/index.ts`, the `sent_to`
+branch in `releaseApprovedLesson` with its `override-not-allowed` verdict, the
+`sent_to` preference in `processReminder`, `allow_test_recipient` on the queue
+endpoint, and the two sign-off flags finally passed in `sync-run.yml`. Four
+mutations red, including turning the refusal into a fallback to the parent.
+
+**A hole found while wiring the portal, and closed.** The address started as a
+query parameter on the send-now endpoint. That put it outside the stored
+approval `lesson_signoff_release` falls back on: the approval would be recorded,
+the call would time out on a cold start, and the hourly pass would email **the
+mapped parent** while the portal told the admin their test send was queued — the
+exact failure the feature exists to prevent, arriving an hour late through the
+backstop meant to make it safe. The address is now part of the approval, so
+every path reads one row.
 
 **The trap this closes.** `processReminder` re-resolves the parent from the
-mapping every time, and for good reason — an admin who notices a form went to the
-wrong household fixes the mapping and the reminders follow. Left alone, an
-overridden send would have gone to the tester while the +3-day reminder went to
-the real parent, chasing a signature for a form they never received. So `sent_to`
-is written **only** for an override and wins when set; null keeps meaning "ask
-the mapping", and ordinary lessons behave exactly as before.
+mapping every time, and for good reason — an admin who notices a form went to
+the wrong household fixes the mapping and the reminders follow. Left alone, an
+addressed send would have gone to the tester while the +3-day reminder went to
+the real parent, chasing a signature for a form they never received. So
+`sent_to` wins when set; null keeps meaning "ask the mapping", and ordinary
+lessons behave exactly as before.
 
 **Decided:** the complete flow rather than a preview — a test down a different
 code path proves that path, not this one. Which means the lesson is **consumed**:
 it becomes `sent`, so the mapped parent will not receive it afterwards. The flag
 defaults **off**, the opposite of the gate's default, because each flag defaults
-to its safer side. The service enforces it; the portal only hides the field.
+to its safer side.
 
 **Not done:** `0087` is not applied, the flag is not set anywhere, and no live
 run has happened. Testing scaffolding — it goes when the gate goes.
