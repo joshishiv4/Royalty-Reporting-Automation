@@ -13,6 +13,13 @@ import { missingSignoffSettings } from '../src/sync/lesson-signoff.js';
  *   GET  /api/signoff-approval          → the lessons awaiting an admin
  *   POST /api/signoff-approval?id=<id>  → send that one now
  *
+ * THE RECIPIENT IS NOT A PARAMETER HERE. An admin who chose an address instead
+ * of the mapped parent had it stored with the approval (0087, task 045), so
+ * this route sends one lesson and the row says where. Passing it in the call
+ * would put it outside the stored approval that `lesson_signoff_release` falls
+ * back on - and a timed-out call would then be released to the PARENT by that
+ * backstop, which is the failure the whole feature exists to prevent.
+ *
  * WHY THE SERVICE OWNS THIS AND NOT THE PORTAL. SMTP, the email body and the
  * prefilled Jotform link all live here. A second link builder in the portal
  * could drift from the one that actually sends - and then the admin approves a
@@ -54,15 +61,15 @@ function isConfigError(error: unknown): boolean {
   );
 }
 
-/** `?id=` from the parsed query, falling back to the URL for a bare Node handler. */
-function readId(req: HttpRequest): string | null {
+/** A query parameter, falling back to the URL for a bare Node handler. */
+function readParam(req: HttpRequest, name: string): string | null {
   const q = (req as { query?: Record<string, unknown> }).query;
-  const raw = q?.id ?? null;
+  const raw = q?.[name] ?? null;
   if (typeof raw === 'string' && raw.length > 0) return raw;
   if (Array.isArray(raw) && typeof raw[0] === 'string') return raw[0];
   const url = (req as { url?: string }).url;
   if (typeof url === 'string') {
-    const m = /[?&]id=([^&]+)/.exec(url);
+    const m = new RegExp(`[?&]${name}=([^&]+)`).exec(url);
     if (m?.[1] !== undefined) return decodeURIComponent(m[1]);
   }
   return null;
@@ -97,7 +104,7 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
     return;
   }
 
-  const id = readId(req);
+  const id = readParam(req, 'id');
   const sending = req.method === 'POST';
 
   if (sending && (id === null || !UUID.test(id))) {
@@ -126,6 +133,9 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
       res.status(200).json({
         ok: true,
         require_approval: config.signoff.requireApproval,
+        // The portal renders its address field from this. Hiding the field is
+        // all the portal does about it - the refusal below is what enforces it.
+        allow_test_recipient: config.signoff.allowTestRecipient,
         count: lessons.length,
         lessons,
       });
@@ -142,7 +152,8 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
     );
 
     // A SEND THAT DID NOT HAPPEN IS NOT A SERVER ERROR, except for 'send-failed'.
-    // 'not-due', 'not-attended', 'no-parent' and 'missing-detail' are answers
+    // 'not-due', 'not-attended', 'no-parent', 'missing-detail' and
+    // 'override-not-allowed' are answers
     // about the lesson, and the portal shows each one to the admin as itself -
     // 500 for all of them would turn "this lesson is no longer attended" into
     // "something went wrong", which is the message that gets ignored.

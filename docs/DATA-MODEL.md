@@ -1376,6 +1376,50 @@ is the figure the email showed, so while the gate is on it EXCLUDES held lessons
 the month's history does not record a missing signature nobody was asked for. The
 backlog is not stored anywhere; it is countable from `lesson_signoff` at any time.
 
+**`sent_to`: where it is addressed, and only when that is not derivable**
+(0087, task 045). Normally null. It is written by `signoff_approve` when an
+admin used the approvals page's address field to send one lesson to an address
+of their own instead of to the mapped parent — `SIGNOFF_ALLOW_TEST_RECIPIENT`,
+which is off unless explicitly on.
+
+**Written with the approval, not passed to the send.** The first version made it
+a query parameter on the send-now endpoint, and the way that was wrong is the
+useful part. 0086 makes the stored approval authoritative and the immediate HTTP
+send an *optimisation*: the portal records the approval first so a failed call —
+a cold start, a blip — loses nothing, because `lesson_signoff_release` picks the
+lesson up next pass. An address living only in that call is not covered by the
+backstop. The approval would be stored, the call would time out, and the hourly
+pass would email **the mapped parent** while the portal told the admin their
+test send was queued. So an approval that says "release this" now also says
+where, every path reads the same row, and the backstop cannot contradict the
+decision it is backing up.
+
+0070 deliberately did NOT store the recipient, and gave the right reason: the
+address was derivable from the mapping, so storing it would be a second copy of
+a fact that already had a home. **A chosen address breaks the derivation.** Once
+a send can go somewhere the mapping does not name, nothing in the row answers
+"to whom", and for a gate whose whole purpose is accountability that is a gap.
+
+**Null means "the mapped parent, resolved fresh" — and that is load-bearing.**
+The tempting version writes the column on every approval so reads are uniform.
+It would break something that works: `processReminder` re-resolves the parent
+from the mapping on every reminder, because an admin who notices a form went to
+the wrong household fixes the mapping and the reminders must follow the
+correction rather than repeat the mistake three more times. A column written on
+every approval would freeze the first address and disable that silently.
+
+So the send and the reminders consult `sent_to` **only when it is set**, and in
+that case do not consult the mapping at all for the destination: whoever the
+admin addressed it to is who receives it and who is chased. Without this the
+form would go to the chosen address and the +3-day reminder to the real parent —
+asking them to sign something they never received.
+
+**A deployment that does not allow it refuses the lesson outright.** With
+`SIGNOFF_ALLOW_TEST_RECIPIENT` off, a row carrying `sent_to` is answered
+`override-not-allowed` and nothing is emailed — emphatically not to the parent
+instead, which would be the form going somewhere the admin did not choose.
+Enforced in `releaseApprovedLesson`, so it covers the hourly pass as well as the
+immediate send.
 **The link is still not stored**, for the same reason it was not stored for the
 reminder ladder: it is rebuilt from `id` and the snapshotted fields by the one
 builder in `lesson-signoff.ts`. A stored link is a second copy of a thing that is

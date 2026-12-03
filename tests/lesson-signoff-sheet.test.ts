@@ -51,6 +51,7 @@ const SIGNOFF: SignoffConfig = {
   // 044's acceptance criteria. The gate ON is covered in
   // lesson-signoff-approval.test.ts.
   requireApproval: false,
+  allowTestRecipient: false,
   drive: {
     oauthHost: 'oauth.example.test',
     apiHost: 'drive.example.test',
@@ -82,6 +83,7 @@ function lesson(id: string, over: Partial<ReportLesson> = {}): ReportLesson & Ro
     teacher_name: 'Test Teacher',
     course_code: 'MUSIC FOR EVERYONE - 60 MINUTES',
     fi_title: 'ISS',
+    sent_to: null,
     skip_reason: null,
     signed_at: null,
     drive_file_id: null,
@@ -103,6 +105,7 @@ const novemberLessons = (): Row[] => [
     status: 'skipped',
     skip_reason: 'no-fi',
     fi_title: null,
+    sent_to: null,
     sent_at: null,
     reminder_count: 0,
     dtl_start_local: '2026-11-26T09:00:00',

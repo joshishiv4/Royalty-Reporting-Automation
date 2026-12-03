@@ -44,6 +44,7 @@ const SIGNOFF: SignoffConfig = {
   // 044's acceptance criteria. The gate ON is covered in
   // lesson-signoff-approval.test.ts.
   requireApproval: false,
+  allowTestRecipient: false,
   drive: {
     oauthHost: null,
     apiHost: null,

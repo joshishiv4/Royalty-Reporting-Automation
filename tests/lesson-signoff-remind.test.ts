@@ -39,6 +39,7 @@ const SIGNOFF: SignoffConfig = {
   // 044's acceptance criteria. The gate ON is covered in
   // lesson-signoff-approval.test.ts.
   requireApproval: false,
+  allowTestRecipient: false,
   drive: {
     oauthHost: null,
     apiHost: null,
@@ -70,6 +71,7 @@ function sentLesson(over: Partial<Row> = {}): Row {
     teacher_name: 'Test Teacher',
     course_code: 'MUSIC FOR EVERYONE - 60 MINUTES',
     fi_title: 'ISS',
+    sent_to: null,
     skip_reason: null,
     ...over,
   };
@@ -245,6 +247,7 @@ describe('sendDueMonthReports', () => {
       status: 'skipped',
       skip_reason: 'no-fi',
       fi_title: null,
+      sent_to: null,
       dtl_start_local: '2026-11-26T17:30:00',
     }),
     sentLesson({ id: 'december', dtl_start_local: '2026-12-02T10:00:00' }),
@@ -549,6 +552,7 @@ function reportLesson(over: Partial<ReportLesson> = {}): ReportLesson {
     teacher_name: 'Test Teacher',
     course_code: 'MUSIC FOR EVERYONE - 60 MINUTES',
     fi_title: 'ISS',
+    sent_to: null,
     skip_reason: null,
     approved_at: null,
     signed_at: null,
@@ -691,5 +695,62 @@ describe('sendDueMonthReports with the gate on', () => {
     // unsigned one, so the month's history does not blame the studio for a
     // signature nobody was ever asked for.
     expect(f.tables.lesson_signoff_report?.[0]).toMatchObject({ unsigned_count: 1 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 045: a reminder follows the form, not the mapping, when they differ
+// ---------------------------------------------------------------------------
+
+describe('processReminder - a lesson sent to a chosen address (task 045)', () => {
+  const at = (iso: string) => Date.parse(iso);
+
+  it('reminds the address that received the form, not the mapped parent', async () => {
+    const f = fakePostgrest({
+      lesson_signoff: [sentLesson({ sent_to: 'tester@example.test' })],
+      jotform_submission: [],
+    });
+    const { smtp, sent } = fakeSmtp();
+
+    const r = await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(r).toEqual({ kind: 'sent', step: 1 });
+    // Without this, the form goes to the tester and the chase goes to the real
+    // parent - who would be asked to sign something they never received.
+    expect(sent[0]?.to).toBe('tester@example.test');
+  });
+
+  it('does not consult the mapping at all for an overridden lesson', async () => {
+    // `student_parent` seeded but EMPTY: signoff_parent_recipient answers null,
+    // so anything that resolved the mapping here would return 'no-parent'.
+    const f = fakePostgrest({
+      lesson_signoff: [sentLesson({ sent_to: 'tester@example.test' })],
+      jotform_submission: [],
+      student_parent: [],
+    });
+    const { smtp, sent } = fakeSmtp();
+
+    const r = await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(r).toEqual({ kind: 'sent', step: 1 });
+    expect(sent[0]?.to).toBe('tester@example.test');
+  });
+
+  it('still re-resolves the mapping when sent_to is null', async () => {
+    // The behaviour task 042 relies on, unchanged: null means "ask the mapping",
+    // so an admin who corrects a wrong address still redirects the reminders.
+    const f = fakePostgrest({
+      lesson_signoff: [sentLesson({ sent_to: null })],
+      jotform_submission: [],
+      student_parent: [
+        { uid: 'stu', parent_uid: 'par', relationship_type: 'parent', can_sign: true },
+      ],
+      person: [{ uid: 'par', email: 'corrected@example.test' }],
+    });
+    const { smtp, sent } = fakeSmtp();
+
+    await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(sent[0]?.to).toBe('corrected@example.test');
   });
 });

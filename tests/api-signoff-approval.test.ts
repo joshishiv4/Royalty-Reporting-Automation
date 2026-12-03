@@ -309,3 +309,66 @@ describe('/api/signoff-approval - failures leak nothing', () => {
     expect(JSON.stringify(sent.body)).not.toContain('secret.host.example');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Task 045: the flag the portal reads, and the verdict it shows
+// ---------------------------------------------------------------------------
+
+describe('/api/signoff-approval - the chosen recipient (task 045)', () => {
+  it('tells the portal whether the address field may be shown', async () => {
+    configured();
+    vi.stubEnv('SIGNOFF_ALLOW_TEST_RECIPIENT', 'true');
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    awaitingMock.mockResolvedValue([]);
+    const { res, sent } = makeResponse();
+
+    await handler(request(), res);
+
+    expect(sent.body).toMatchObject({ ok: true, allow_test_recipient: true });
+  });
+
+  it('says so when it may not, so the portal hides the field by default', async () => {
+    configured();
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    awaitingMock.mockResolvedValue([]);
+    const { res, sent } = makeResponse();
+
+    await handler(request(), res);
+
+    expect(sent.body).toMatchObject({ allow_test_recipient: false });
+  });
+
+  // THE RECIPIENT IS NOT A PARAMETER. It was, in the first version, and that
+  // put it outside the stored approval the release pass falls back on: a
+  // timed-out call would have been released to the PARENT an hour later. The
+  // address now travels with the approval, so this route takes an id and
+  // nothing else - and a stray ?to= changes nothing about where a form goes.
+  it('ignores a ?to=, because the row says where the lesson is addressed', async () => {
+    configured();
+    vi.stubEnv('SIGNOFF_ALLOW_TEST_RECIPIENT', 'true');
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    releaseMock.mockResolvedValue({ kind: 'sent' });
+    const { res, sent } = makeResponse();
+
+    await handler(request({ method: 'POST', query: { id: ID, to: 'tester@example.test' } }), res);
+
+    expect(sent.status).toBe(200);
+    expect(releaseMock).toHaveBeenCalledTimes(1);
+    // Five arguments: db, smtp, signoff, id, now. No recipient among them.
+    expect(releaseMock.mock.calls[0]).toHaveLength(5);
+  });
+
+  // 200 and not 500: "this deployment does not allow that" is an answer about
+  // the lesson, and the portal shows it to the admin as itself.
+  it('passes an override-not-allowed verdict through as itself', async () => {
+    configured();
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    releaseMock.mockResolvedValue({ kind: 'override-not-allowed' });
+    const { res, sent } = makeResponse();
+
+    await handler(request({ method: 'POST', query: { id: ID } }), res);
+
+    expect(sent.status).toBe(200);
+    expect(sent.body).toMatchObject({ ok: false, kind: 'override-not-allowed' });
+  });
+});
