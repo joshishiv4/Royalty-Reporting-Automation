@@ -15,8 +15,8 @@ import {
   type AppointmentRef,
   appointmentEventDepsFor,
   appointmentRef,
+  isAppointmentTopic,
   processAppointmentEvent,
-  WL_APPOINTMENT_TOPIC,
 } from '../src/sync/wl-appointment-event.js';
 
 /**
@@ -133,9 +133,23 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
       // here means the subscription has moved to V2.
       log.info('wl_webhook_received', { configRead: config !== null, scheme, ...summary });
 
-      // Stage 2 acts on ONE topic, for OUR business only. Anything else has been
-      // acknowledged (200) and logged above, and that is all it gets.
-      if (summary.topic !== WL_APPOINTMENT_TOPIC || summary.business !== 'ours') return;
+      // Stage 2 acts on the appointment topics, for OUR business only.
+      //
+      // A DROPPED DELIVERY SAYS SO (3 Dec 2026). This used to return with no
+      // line of its own, so an attendance change under the unlisted
+      // `...status_updated` topic looked identical to a delivery that had been
+      // acted on: `wl_webhook_received` and nothing after it. A whole day of
+      // attendance changes was lost that way. The reason is now always logged,
+      // and the topic with it, so the next unlisted topic is visible the first
+      // time it arrives rather than after someone asks why no email was sent.
+      if (!isAppointmentTopic(summary.topic) || summary.business !== 'ours') {
+        log.info('wl_webhook_not_acted', {
+          reason: isAppointmentTopic(summary.topic) ? 'other-business' : 'other-topic',
+          topic: summary.topic,
+          business: summary.business,
+        });
+        return;
+      }
       const ref = appointmentRef(rawBody);
       if (ref === null || config === null) {
         log.warn('wl_webhook_not_acted', {

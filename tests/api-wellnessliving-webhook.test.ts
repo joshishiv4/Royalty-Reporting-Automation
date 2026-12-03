@@ -204,7 +204,11 @@ describe('/api/wellnessliving-webhook - the door', () => {
     expect(r.logged).toEqual([]);
     release(CONFIG);
     await Promise.all(r.started);
-    expect(r.logged).toHaveLength(1);
+    // The delivery is logged, and `wl_webhook_received` is the FIRST thing said
+    // about it. How many lines follow is the gate's business, not this test's -
+    // this one guards the ORDER: nothing is written before the answer.
+    expect(r.logged.length).toBeGreaterThan(0);
+    expect(JSON.parse(r.logged[0] ?? '{}')).toMatchObject({ msg: 'wl_webhook_received' });
   });
 
   // The acceptance criterion in task 041: the RAW bytes are what is checked. The
@@ -517,6 +521,25 @@ describe('/api/wellnessliving-webhook - stage 2, acting on an appointment', () =
     expect(r.logged.join('\n')).not.toContain('Pat');
   });
 
+  // THE REASON THIS TOPIC IS LISTED (3 Dec 2026). Marking a lesson attended -
+  // the one event stage 2 exists for - fires `...status_updated`, not the
+  // `...updated` task 041 measured. Gating on `...updated` alone dropped every
+  // attendance change silently. Narrow the gate back to one topic and this fails.
+  it('acts on an attendance change, which arrives under the status_updated topic', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = acting();
+    const res = await r.POST(
+      appointment({ 'x-topic': 'client.appointment.schedule.status_updated' }),
+    );
+    expect(res.status).toBe(200);
+    await Promise.all(r.started);
+    expect(r.calls).toEqual([{ kAppointment: '138943014', uid: '38395038' }]);
+    expect(lines(r.logged)).toMatchObject([
+      { msg: 'wl_webhook_received' },
+      { msg: 'wl_webhook_acted' },
+    ]);
+  });
+
   it('does not act on another topic, or for another business', async () => {
     vi.stubEnv('WL_WEBHOOK_KEY', KEY);
     for (const headers of [{ 'x-topic': 'client.create' }, { 'x-business_id': '999999' }]) {
@@ -524,6 +547,26 @@ describe('/api/wellnessliving-webhook - stage 2, acting on an appointment', () =
       expect((await r.POST(appointment(headers))).status).toBe(200);
       await Promise.all(r.started);
       expect(r.calls, JSON.stringify(headers)).toEqual([]);
+    }
+  });
+
+  // A DROP IS NEVER SILENT. Without its own line, an unlisted topic and a
+  // delivery that was acted on look the same in the log: `wl_webhook_received`
+  // and nothing after it. That is how the status_updated gap stayed invisible.
+  it('says WHY a delivery was not acted on, and names the topic', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const cases = [
+      [{ 'x-topic': 'client.create' }, 'other-topic'],
+      [{ 'x-business_id': '999999' }, 'other-business'],
+    ] as const;
+    for (const [headers, reason] of cases) {
+      const r = acting();
+      expect((await r.POST(appointment(headers))).status).toBe(200);
+      await Promise.all(r.started);
+      expect(lines(r.logged)[1], JSON.stringify(headers)).toMatchObject({
+        msg: 'wl_webhook_not_acted',
+        reason,
+      });
     }
   });
 

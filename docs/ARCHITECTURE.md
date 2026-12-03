@@ -666,7 +666,10 @@ route    raw bytes → base64(HMAC-SHA256(WL_WEBHOOK_KEY)) == X-Signature-256 ?
                             wouldMatch: V1 / PHP-V1 / hex / decoded key / trimmed body}
            yes            → 200 AT ONCE; under waitUntil:
                             wl_webhook_received {scheme, topic, business, version, fields, ids}
-                            then STAGE 2, only for topic client.appointment.schedule.updated
+                            an UNLISTED topic or another business:
+                            wl_webhook_not_acted {reason: other-topic | other-business, topic}
+                            then STAGE 2, only for topic client.appointment.schedule
+                            .updated OR .status_updated (WL_APPOINTMENT_TOPICS)
                             AND our business AND the sign-off settings present
                             (src/sync/wl-appointment-event.ts):
   attendance by k_period = k_appointment + uid  → k_visit   (none: left to the hourly sync)
