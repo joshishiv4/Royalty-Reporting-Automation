@@ -31,6 +31,14 @@
 -- decision `chooseFi` already makes for a student in two FI groups, where two
 -- candidates hold the lesson instead of picking one.
 --
+-- SUPERSEDED BY 0083, AND THE ABOVE IS LEFT STANDING BECAUSE IT WAS HALF RIGHT.
+-- The reasoning held for THE RECIPIENT and failed for THE RECORD: with one row
+-- possible, recording the father deleted the mother. 0083 re-keys this table on
+-- a surrogate `id` and moves the guarantee to a partial unique index on
+-- (uid) where is_recipient - "at most one may receive, and only an eligible
+-- one", which a primary key could not say. Read this file as the shape the
+-- table had on 2 Dec 2026, not as the shape it has now.
+--
 -- WHICH SCHEMA, AND WHY `app`. This is portal-owned data: written by an admin
 -- through the portal, protected by portal RLS, never touched by the sync's
 -- writers. That is precisely the population migration 0047 moved out of public.
@@ -118,7 +126,9 @@ grant execute on function app.signoff_can_sign(text) to authenticated, service_r
 -- 3. The mapping.
 -- -----------------------------------------------------------------------------
 create table if not exists app.student_parent (
-  -- The STUDENT's WellnessLiving client id. One row per student - see the header.
+  -- The STUDENT's WellnessLiving client id. One row per student as of 0075;
+  -- 0083 re-keys this table on a surrogate `id` and this column stops being
+  -- unique - see the supersession note in the header.
   uid                text        primary key
                                  references public.person (uid) on delete cascade,
 
@@ -168,9 +178,12 @@ create table if not exists app.student_parent (
 comment on table app.student_parent is
   'Which WellnessLiving client is a student''s parent, and in what relationship. '
   'Recorded by an admin in the portal because WL has NO relationships API (WL '
-  'Support, Nov 2026) - the link exists only on the profile screen. One row per '
-  'student: a sign-off has one recipient, and two candidates must be a studio '
-  'decision, never a guess. Read by the sync through public.signoff_parent_recipient().';
+  'Support, Nov 2026) - the link exists only on the profile screen. SUPERSEDED '
+  'BY 0083: this table held one row per student until then, and now holds one '
+  'row per RELATIONSHIP with exactly one flagged is_recipient. A sign-off still '
+  'has one recipient, and which one is still a studio decision rather than a '
+  'guess - it is now an explicit flag instead of a side-effect of the primary '
+  'key. Read by the sync through public.signoff_parent_recipient().';
 
 comment on column app.student_parent.parent_uid is
   'The parent''s own person row. Preferred over parent_email because the address '

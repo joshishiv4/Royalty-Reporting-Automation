@@ -1,7 +1,7 @@
 ---
 id: 043
 title: Several relationships per student, with one receiving the sign-off
-status: backlog
+status: active
 priority: high
 depends_on: [042]
 created: 2026-12-02

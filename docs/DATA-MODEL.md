@@ -2005,10 +2005,28 @@ profile, which is a relationship WL itself cannot display. A check constraint
 makes exactly one of the two set: neither is an unmapped student pretending to be
 mapped, and both is two addresses with no rule for choosing.
 
-**One row per student, deliberately.** A student may have two parents in WL; a
-sign-off has one recipient. The primary key on `uid` forces the studio to choose
-rather than letting the code guess — the same judgment `chooseFi` already makes,
-where two FI groups hold the lesson instead of picking one.
+**Several relationships per student, exactly one of them receiving** (0083).
+Until 0083 the primary key was `uid` — one row per student — so that a studio
+with two parents on file had to choose which one signs rather than letting the
+code guess, the same judgment `chooseFi` makes for a student in two FI groups.
+
+That reasoning was right about **the recipient** and wrong about **the record**.
+Because only one row could exist, recording the father *deleted* the mother: the
+portal's "Link parent" silently replaced a relationship the studio wanted to
+keep. The studio asked for both (2 Dec 2026), and WL's own Relationships section
+shows several, so the portal should mirror it.
+
+0083 separates the two facts one key was carrying at once — *who is related*,
+which may be several, and *who receives the form*, which is exactly one. The
+guarantee is not weakened but moved, and strengthened on the way: a partial
+unique index on `(uid) where is_recipient` says "at most one row may receive",
+and a check constraint says "and only a row `app.signoff_can_sign()` accepts may
+be that row". A primary key could say neither.
+
+The recipient is a **default, not a mechanism**: a relationship that may sign
+takes the flag when the student has none, and nothing ever moves a flag already
+held. Removing the recipient leaves the student `held` — no silent promotion of
+whoever remains, because a sign-off address is not a thing to infer.
 
 **It lives in `app`, not `public`.** It is portal-authored, admin-managed and
 protected by portal RLS — the population 0047 moved out of `public`. The sync
