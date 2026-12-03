@@ -62,7 +62,28 @@ export const JOTFORM_FIELDS = {
   lessonId: 'lessonId',
 } as const;
 
-export type SkipReason = 'no-fi' | 'multiple-fi' | 'missing-detail' | 'no-parent';
+/**
+ * Why a lesson was not sent.
+ *
+ * A RUNTIME ARRAY WITH THE TYPE DERIVED FROM IT, not a bare union, and 0085 is
+ * the reason. This was a union; the same list also lived in
+ * lesson_signoff_skip_reason_check, written once in 0070 and never updated. When
+ * 042 added 'no-parent' here, the database went on rejecting it, so the first
+ * lesson for an unmapped student failed its upsert instead of being recorded as
+ * held - the row never landed, nothing showed in the report, and the hourly pass
+ * retried it forever.
+ *
+ * A union type vanishes at compile time, so nothing could compare it with the
+ * SQL. This array survives into the test that does exactly that
+ * (tests/lesson-signoff-skip-reasons.test.ts), and SkipReason is derived from it
+ * so the two cannot disagree.
+ *
+ * The same failure app.signoff_can_sign() exists to prevent for the SIGNER list,
+ * where the rule lives in the database because two repositories need it.
+ */
+export const SKIP_REASONS = ['no-fi', 'multiple-fi', 'missing-detail', 'no-parent'] as const;
+
+export type SkipReason = (typeof SKIP_REASONS)[number];
 
 /**
  * One student's parent mapping, as public.signoff_parent_recipient() returns it.

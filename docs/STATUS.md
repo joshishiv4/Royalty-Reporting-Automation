@@ -1846,7 +1846,13 @@ all, so the lesson is neither sent nor recorded as skipped, and the hourly pass
 retries it forever.
 
 Not yet seen in the wild because the sign-off job has not run at full tilt
-since 042 landed. Needs a one-line migration replacing the constraint, and a
-test that the TypeScript `SkipReason` union and the database check cannot
-drift again — they are two copies of one list, which is the failure mode
-`app.signoff_can_sign()` exists to avoid elsewhere.
+since 042 landed and the mapping table was empty until the admin page shipped.
+
+**Fixed in code the same day, unapplied.** `0085` replaces the constraint.
+`SKIP_REASONS` in `src/sync/lesson-signoff.ts` is now a runtime array with
+`SkipReason` derived from it — a union type vanishes at compile time, so nothing
+could compare it with the SQL — and
+`tests/lesson-signoff-skip-reasons.test.ts` holds the two together. That test
+reads the **last** migration to define the check, not the first: reading `0070`
+alone would have it agreeing with the bug. Proven by mutation, including
+deleting `0085` outright, which reproduces the original defect and goes red.

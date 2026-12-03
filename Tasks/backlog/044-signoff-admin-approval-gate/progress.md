@@ -21,7 +21,7 @@ Not started. Written 3 Dec 2026 from memos drafted in the task 041 fork session;
 *Anything preventing progress. Empty when there are none.*
 
 - The scope wants confirming against the real ticket before code is written.
-- The `no-parent` skip reason is missing from `lesson_signoff_skip_reason_check` (see STATUS, 3 Dec 2026). That blocks 042 on its own and should land first, or this queue will list lessons the sync cannot write.
+- ~~The `no-parent` skip reason is missing from `lesson_signoff_skip_reason_check`.~~ Fixed by `0085` on 3 Dec 2026, **unapplied** — apply it before this queue goes anywhere near real lessons.
 
 ## Log
 *Append-only chronological record. Add an entry whenever a meaningful step completes,
