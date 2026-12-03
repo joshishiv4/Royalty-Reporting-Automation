@@ -106,3 +106,66 @@ of the lesson, and the host and token put in the log.
 service; `SIGNOFF_SERVICE_URL` and `SIGNOFF_SERVICE_TOKEN` in the portal. Unset
 means the approvals page says so — and the gate still holds, because the approval
 is recorded in the database and never travels over HTTP.
+
+## 2026-12-03 — subtask 184: a backlog that is visible rather than merely absent
+
+The report half of phase 3. Nothing new in the database: "Awaiting approval" is a
+label derived from `status = 'pending' and approved_at is null`, exactly as the
+PRD settled, and this is the code that derives it.
+
+**The month-end email** (`src/sync/lesson-signoff-remind.ts`). `approved_at` joins
+`ReportLesson` and `readMonth`'s select. `isAwaitingApproval` is exported and
+tested on its own. Both emails — the short one with the sheet link and the full
+list without it — gained an `awaiting` figure, a line, and in the full email a
+section that lists the held lessons and says where to release them. The subject
+names the approval backlog **first** when it is non-zero: it is the only figure in
+that email somebody has to act on today, and the subject is the part read on a
+phone.
+
+**The sheet** (`src/sync/lesson-signoff-sheet.ts`). `statusOf` gained a fifth
+value, checked **after** signed / skipped / not-attended and **before** Unsigned;
+a blue of its own in `COLORS`; a reason in words; and the count in the header row.
+A held lesson **keeps its form link** — the same prefilled link the parent will
+get. That is not a convenience: an admin asked to approve something has to be able
+to read it, and a second builder would be the drift the PRD rejects.
+
+**The one real decision: the flag is a parameter, not something read from the row.**
+Both `isAwaitingApproval` and `statusOf` take `requireApproval` and neither infers
+it. With the gate OFF the identical row — `pending`, unapproved — is a send that
+failed and is retried hourly. Labelling those "awaiting approval" would tell the
+studio to go and press a button on a queue that is holding nothing, which is worse
+than not reporting the status at all. It cost two widened signatures and five call
+sites.
+
+**Shown at zero, deliberately.** With approval required on every lesson, a backlog
+is otherwise *absent* from the email and the sheet rather than visibly piling up,
+and a cleared queue looks identical to a feature that is not running. "0" is the
+sentence that says the queue is clear.
+
+**Held lessons are not counted as unsigned**, and `lesson_signoff_report.unsigned_count`
+is the figure the email showed — so while the gate is on, the month's stored
+history does not record a missing signature nobody was ever asked for.
+
+**Verified.** 24 new tests (41 in the report file, 35 in the sheet file). Eleven
+mutations red: ignoring the flag in `isAwaitingApproval`, in `statusOf` and in
+`reasonOf`; holding a lesson WL has un-attended; testing approval before WL
+un-attendance in `statusOf`; counting held lessons as unsigned; hiding the line
+and hiding the sheet count when the queue is clear; dropping the awaiting section
+from the full email; a subject that never names the backlog; and no form link on a
+held row. The existing report and sheet suites run with the flag `false` and are
+unchanged — which is the acceptance criterion "with the flag off, behaviour is
+exactly as task 042 left it", proven rather than read.
+
+**Docs in this commit.** RUNBOOK: a new §7 section — what the admin does each day,
+what the Send button actually guarantees (approval recorded, then delivery
+attempted), and how the phase ends, with the two traps: drain the queue first,
+because rows left `pending` go out on the next pass, and an empty value means ON.
+DATA-MODEL: why the flag has to travel with the rows, and what `unsigned_count`
+means while the gate is on. ARCHITECTURE: both file rows. STATUS, with its date.
+
+**Blocked, and reported as blocked.** The live end-to-end run — attend a test
+lesson, see it in the queue, press Send, watch a real email arrive, then turn the
+flag off and watch automatic sending return. It needs `0084`, `0085` and `0086`
+applied (`0085` first) and both services deployed with the two new settings.
+Nothing in the repository can stand in for it, and inventing a substitute would be
+worse than leaving the criterion open.

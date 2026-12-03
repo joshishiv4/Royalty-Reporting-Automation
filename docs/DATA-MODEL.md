@@ -1366,6 +1366,16 @@ held row back to `pending`, because the old code would not recognise the state i
 own rows were in. The "Awaiting approval" the month-end report shows is therefore a
 **derived label**, computed from these two columns, never stored.
 
+Because it is derived, **the flag has to travel with the rows.** `isAwaitingApproval`
+and `statusOf` both take `requireApproval` as a parameter and neither reads it from
+the row, because the row cannot answer it: with the gate OFF, `pending and
+approved_at is null` is a send that failed and is retried hourly. Labelling those
+"awaiting approval" would send the studio to press a button on a queue that is
+holding nothing. One consequence worth knowing: `lesson_signoff_report.unsigned_count`
+is the figure the email showed, so while the gate is on it EXCLUDES held lessons —
+the month's history does not record a missing signature nobody was asked for. The
+backlog is not stored anywhere; it is countable from `lesson_signoff` at any time.
+
 **The link is still not stored**, for the same reason it was not stored for the
 reminder ladder: it is rebuilt from `id` and the snapshotted fields by the one
 builder in `lesson-signoff.ts`. A stored link is a second copy of a thing that is

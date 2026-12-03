@@ -865,7 +865,7 @@ why it is shaped that way.
 
 ## In progress
 
-### The approval gate, phase 1 — code complete, `0086` **not applied** (3 Dec 2026)
+### The approval gate — all three subtasks code complete, `0086` **not applied**, no live run yet (3 Dec 2026)
 
 Task 044 (`Tasks/active/044-signoff-admin-approval-gate/`), ticket
 `HRRAFEBAV-181` subtask `182`. With `SIGNOFF_REQUIRE_APPROVAL` on — the default —
@@ -926,9 +926,35 @@ Needs two new settings to work: `PORTAL_SERVICE_TOKEN` here and
 approvals page says so; the gate still holds either way, because the approval
 never travels over HTTP.
 
-**Not built yet:** subtask `184` — the "Awaiting approval" count in the month-end
-report and the Google Sheet, and the live end-to-end run with a real email,
-followed by a run with the flag off.
+**Subtask `184`, the visibility half, is code complete (3 Dec 2026).** A held
+lesson now reads as **Awaiting approval** rather than disappearing into
+"Unsigned": its own count in both month-end emails (shown even at zero while the
+gate is on, and named first in the subject when it is non-zero), its own section
+listing the held lessons and where to release them, and its own status, colour
+and reason in the report sheet — where it keeps the **same prefilled link** the
+parent will get, because an admin being asked to approve something has to be able
+to read it. 24 new tests across the report and the sheet; eleven mutations red,
+including ignoring the flag, holding an un-attended lesson, counting held lessons
+as unsigned, hiding the count when the queue is clear, and dropping the form link
+from a held row.
+
+The flag is a **parameter** in both files, never read from the row, and that is
+the whole subtlety: with the gate off, `pending and approved_at is null` is a send
+that failed and is retried hourly, so labelling it "awaiting approval" would send
+the studio to a queue that is holding nothing. The existing report and sheet
+suites run with the flag `false` and are unchanged, which is the proof that
+turning the gate off restores exactly what task 042 did.
+
+RUNBOOK §7 now carries the admin's daily routine and how the phase ends — one
+setting, no migration — including the two things to know first: drain the queue
+before flipping it, because rows left `pending` are sent on the next pass; and an
+empty value means ON.
+
+**Still outstanding for `184`: the live end-to-end run** — mark a test lesson
+attended, see it in the queue with a working link, press Send, confirm a real
+email arrives and the row reads `sent`, then turn the flag off and confirm
+automatic sending returns. It cannot be done from here: it needs `0084`, `0085`
+and `0086` applied and both services deployed with the two new settings.
 
 **Blocked on apply.** `0084`, `0085` and `0086` are all unapplied. `0085`
 must land first or the sync cannot write a `no-parent` skip at all.

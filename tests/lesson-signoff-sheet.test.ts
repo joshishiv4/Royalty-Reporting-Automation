@@ -18,6 +18,7 @@ import {
   REPORT_TAG,
   runMonthReport,
   SHEET_HEADER,
+  statusOf,
   updateReportSheet,
 } from '../src/sync/lesson-signoff-sheet.js';
 import { fakePostgrest, type Row } from './helpers/fake-postgrest.js';
@@ -85,6 +86,7 @@ function lesson(id: string, over: Partial<ReportLesson> = {}): ReportLesson & Ro
     signed_at: null,
     drive_file_id: null,
     drive_folder_id: null,
+    approved_at: null,
     ...over,
   };
 }
@@ -637,5 +639,110 @@ describe('a lesson held with no parent mapped', () => {
   // offering it here would quietly recreate the manual step task 042 removed.
   it('offers no form link to send on', () => {
     expect(cell('Form link').text).toBe('');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 044, subtask 184 - the sheet is where the studio looks at the whole
+// month, so a lesson held behind the approval gate has to be legible AS held.
+// "Unsigned" is the column they read as "chase the parent", and nobody has
+// been written to yet.
+// ---------------------------------------------------------------------------
+
+const GATED: SignoffConfig = { ...SIGNOFF, requireApproval: true };
+const HELD = 'eeeeeeee-0000-4000-8000-000000000005';
+
+describe('statusOf with the approval gate', () => {
+  const held = { status: 'pending' as const, approved_at: null, no_longer_attended: false };
+
+  it('reads a pending, unapproved lesson as Awaiting approval - only while the gate is on', () => {
+    expect(statusOf(held, true)).toBe('Awaiting approval');
+    // The gate off is what 042 shipped: a pending row is a send that failed.
+    expect(statusOf(held, false)).toBe('Unsigned');
+  });
+
+  it('goes back to Unsigned once an admin releases it', () => {
+    expect(statusOf({ ...held, approved_at: '2026-11-25T12:00:00+00:00' }, true)).toBe('Unsigned');
+  });
+
+  // ORDER MATTERS. A lesson WL has un-attended is not waiting for anybody,
+  // whatever its approval column says, and a signature already happened.
+  it('never reports Awaiting approval for a lesson WL has un-attended, or a signed one', () => {
+    expect(statusOf({ ...held, no_longer_attended: true }, true)).toBe('Not attended');
+    expect(statusOf({ status: 'signed', approved_at: null }, true)).toBe('Signed');
+    expect(statusOf({ status: 'skipped', approved_at: null }, true)).toBe('Not sent');
+  });
+});
+
+describe('monthTabLayout with the approval gate on', () => {
+  const lessons = () =>
+    [
+      ...novemberLessons(),
+      lesson(HELD, {
+        status: 'pending',
+        sent_at: null,
+        reminder_count: 0,
+        approved_at: null,
+        dtl_start_local: '2026-11-27T16:00:00',
+        student_name: 'Held Student',
+      }),
+    ] as unknown as ReportLesson[];
+
+  const gatedLayout = (rows: ReportLesson[] = lessons()) =>
+    monthTabLayout(GATED, '2026-11-01', rows, [], new Map(), NOW);
+
+  const heldRow = (layout: ReturnType<typeof gatedLayout>) =>
+    layout.rows.slice(HEADER_ROW + 1).find((r) => r[col('Student')]?.text === 'Held Student') ?? [];
+
+  it('labels the held lesson Awaiting approval, in its own colour', () => {
+    const r = heldRow(gatedLayout());
+    expect(r[col('Status')]).toMatchObject({
+      text: 'Awaiting approval',
+      bold: true,
+      background: COLORS.awaitingBg,
+      color: COLORS.awaitingText,
+    });
+    expect(r[col('Reason')]?.text).toBe(
+      'Waiting for an admin to release it - portal, Admin → Approvals. Nothing has been emailed.',
+    );
+    // No form email has gone out, so there is nothing in that column and no
+    // reminder has been counted.
+    expect(r[col('Form emailed')]?.text).toBe('');
+  });
+
+  // The admin is being asked to approve something: they have to be able to read
+  // the form the parent will get. It is the same prefilled link, deliberately.
+  it('keeps the form link on a held lesson', () => {
+    const r = heldRow(gatedLayout());
+    expect(r[col('Form link')]?.text).toBe('Open form');
+    expect(r[col('Form link')]?.link).toContain('form.example.test');
+  });
+
+  it('counts the backlog in the header, and keeps it out of Unsigned', () => {
+    expect(gatedLayout().rows[1]?.[0]?.text).toBe(
+      'Lessons: 4    Signed: 1    Unsigned: 1    Not sent: 1    Awaiting approval: 1',
+    );
+  });
+
+  // The zero is the point: with approval on every lesson, a cleared queue
+  // would otherwise be indistinguishable from a feature that is not running.
+  it('still shows the count at zero while the gate is on', () => {
+    const released = lessons().map((l) =>
+      l.status === 'pending' ? { ...l, approved_at: '2026-11-25T12:00:00+00:00' } : l,
+    );
+    expect(gatedLayout(released).rows[1]?.[0]?.text).toBe(
+      'Lessons: 4    Signed: 1    Unsigned: 2    Not sent: 1    Awaiting approval: 0',
+    );
+  });
+
+  // The other half of the 044 criterion: the flag off is exactly task 042.
+  it('says nothing about approval with the gate off, and the held row reads Unsigned', () => {
+    const layout = monthTabLayout(SIGNOFF, '2026-11-01', lessons(), [], new Map(), NOW);
+    expect(layout.rows[1]?.[0]?.text).toBe('Lessons: 4    Signed: 1    Unsigned: 2    Not sent: 1');
+    const r =
+      layout.rows.slice(HEADER_ROW + 1).find((x) => x[col('Student')]?.text === 'Held Student') ??
+      [];
+    expect(r[col('Status')]?.text).toBe('Unsigned');
+    expect(r[col('Reason')]?.text).toBe('Form email not sent yet - retried automatically');
   });
 });
