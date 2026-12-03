@@ -259,9 +259,17 @@ webhook signs but leaves the filing to the hourly pass.
 WellnessLiving posts to the URL it holds, the student portal's root. The portal's
 `proxy.ts` relays that POST, raw and unchanged, to `/api/wellnessliving-webhook` here, which
 checks the signature and writes one log line. **Stage 2:** an appointment delivery
-(`client.appointment.schedule.updated`) for our business re-reads that visit from WL, stores
-it, and if it is an attended sign-off lesson sends the sign-off email at once. The hourly
-sync stays the backstop for anything the webhook does not finish.
+(`client.appointment.schedule.updated` or `client.appointment.schedule.status_updated`) for
+our business re-reads that visit from WL, stores it, and if it is an attended sign-off lesson
+sends the sign-off email at once. The hourly sync stays the backstop for anything the webhook
+does not finish.
+
+**Both topics, and `status_updated` is the one that matters** (3 Dec 2026). WL fires
+`...status_updated` when a lesson is marked attended. The gate listed only `...updated`, so
+attendance changes were answered 200, logged `wl_webhook_received`, and dropped without a
+word. If a lesson is marked attended and no form arrives, look for
+`wl_webhook_not_acted` with `reason: "other-topic"` in this project's runtime log: it names
+the topic, and a topic named there needs adding to `WL_APPOINTMENT_TOPICS`.
 
 **Stage 2 needs the sign-off settings on THIS Vercel project:** `SIGNOFF_TO`,
 `SIGNOFF_START_DATE`, `SIGNOFF_CLASSES` (or its default), `JOTFORM_FORM_HOST`,

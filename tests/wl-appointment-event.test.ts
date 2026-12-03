@@ -5,10 +5,12 @@ import type { SupabaseClient } from '../src/supabase/client.js';
 import { wlDate } from '../src/sync/writer.js';
 import {
   appointmentRef,
+  isAppointmentTopic,
   processAppointmentEvent,
   type SignoffLock,
   signoffJobLock,
   SIGNOFF_LOCK_MS,
+  WL_APPOINTMENT_TOPICS,
 } from '../src/sync/wl-appointment-event.js';
 import type { WlClient, WlResponse } from '../src/wl/client.js';
 
@@ -397,5 +399,29 @@ describe('signoffJobLock', () => {
       new Date(Date.parse('2026-11-25T23:00:00Z') + SIGNOFF_LOCK_MS).toISOString(),
     );
     expect(String(patch.locked_by)).toMatch(/^wl-webhook-/);
+  });
+});
+
+describe('isAppointmentTopic - which deliveries reach stage 2', () => {
+  // BOTH, and status_updated is the one that matters: it is what WL fires when
+  // a lesson is marked attended. Task 041 listed only `...updated`, so every
+  // attendance change was dropped (found 3 Dec 2026).
+  it('accepts the booking topic AND the attendance-status topic', () => {
+    expect(isAppointmentTopic('client.appointment.schedule.updated')).toBe(true);
+    expect(isAppointmentTopic('client.appointment.schedule.status_updated')).toBe(true);
+    expect(WL_APPOINTMENT_TOPICS).toContain('client.appointment.schedule.status_updated');
+  });
+
+  it('accepts nothing else, and tolerates a delivery with no topic header', () => {
+    for (const t of [
+      null,
+      '',
+      'client.create',
+      'client.appointment.schedule',
+      'client.appointment.schedule.updated.extra',
+      'CLIENT.APPOINTMENT.SCHEDULE.UPDATED',
+    ]) {
+      expect(isAppointmentTopic(t), JSON.stringify(t)).toBe(false);
+    }
   });
 });
