@@ -112,6 +112,7 @@ function memoryDb(tables: Record<string, Row[]>) {
               parent_uid: 'par',
               relationship_type: 'parent',
               parent_email: 'parent@example.test',
+              parent_first_name: 'Ryan',
               can_sign: true,
             }
           : null,

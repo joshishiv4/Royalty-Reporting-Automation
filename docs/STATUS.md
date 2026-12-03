@@ -1,7 +1,7 @@
 # Status and plan
 
 Last updated **3 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry and the hourly-backstop entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+than none, because it is believed. (The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -32,6 +32,44 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 **What is left is the calculation itself.** Everything above is input. The royalty
 number — the thing the project is named for — has not been written. See "Not
 started" below.
+
+### The sign-off email is the studio's own text, 3 Dec 2026 - written, needs `0088` applied
+
+The studio supplied the wording and it ships as given. Three things in it the
+code could not do before:
+
+- **`Hello <first name>,`** needed the name. `signoff_parent_recipient` returned
+  five keys and none was a name; `0088` adds `parent_first_name`, resolved live
+  from `person`. **`0088` is not applied yet** - until it is, every greeting is
+  the fallback `Hello,`, which is correct behaviour and not a failure.
+- **"Review & Sign Form" as a link.** `toHtml` escaped every character and built
+  no anchors, so the mailer gained `htmlEmail`/`htmlLink` and `MailEnvelope` an
+  optional `html`. A plain string passed to `htmlEmail` is still escaped; only an
+  `HtmlFragment` is trusted, which is why `htmlLink` returns an object rather
+  than a string - a caller cannot pass unescaped markup by accident.
+- **The plain-text half keeps the bare URL**, because an anchor is invisible to a
+  text-only client and the parent would have nothing to click.
+
+**Two things were decided against the obvious reading, by the studio, and are
+not bugs:**
+
+1. **The detail block is gone.** Task 042 listed Student, Date, Time, Teacher,
+   Course Code and FI so a parent reading it cold could see what they were
+   confirming; the new text has none of them, while still saying "if any details
+   look incorrect". The trade-off was put to the studio and they kept their
+   format. The details are still in the prefilled form, and the date is still in
+   the ask line.
+2. **"before the scheduled start time" does not match when this sends.** The
+   sign-off fires once WL marks the lesson ATTENDED, so the email arrives after
+   the lesson. The studio was told and chose to keep both the wording and the
+   attendance trigger. Recorded here because it reads exactly like a bug and the
+   next reader will otherwise "fix" one side of it.
+
+The reminder ladder inherits the new body through a `prefix` parameter rather
+than a caller prepending a line: `html` is a whole document, so prepending to
+`text` alone would send a reminder whose HTML half never said it was one. An
+overridden send (`sent_to`) consults no mapping, so its reminder opens `Hello,` -
+correct, because the recipient is a tester and not the parent.
 
 ### The webhook dropped every attendance change, 3 Dec 2026 - fixed in code, not yet deployed
 

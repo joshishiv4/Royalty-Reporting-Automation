@@ -1376,6 +1376,34 @@ is the figure the email showed, so while the gate is on it EXCLUDES held lessons
 the month's history does not record a missing signature nobody was asked for. The
 backlog is not stored anywhere; it is countable from `lesson_signoff` at any time.
 
+**The parent's first name is resolved, never stored** (0088, 3 Dec 2026). The
+sign-off email opens `Hello <first name>,`, and `signoff_parent_recipient`
+returns `parent_first_name` alongside the address — read live from
+`public.person` through the join 0075 already makes for the address.
+
+`app.student_parent` has no name column and should not get one. A mapping
+records a *relationship* and how to reach the person; the person's own name
+belongs to `person`, which the client-profile sync keeps current. A name copied
+into the mapping is a second copy that goes stale the first time WL corrects a
+spelling — exactly the reason 0075 resolves the address with
+`coalesce(p.email, sp.parent_email)` instead of storing it.
+
+**It is nullable, and the sender copes rather than the schema pretending.** Two
+mappings can never carry a name: the typed-address fallback (`parent_email` set,
+`parent_uid` null), where WL has no client profile to read from, and a `person`
+row whose `first_name` is unset — nullable since 0001, and WL does return
+profiles without one. 0 of 1 live mappings are the first kind (measured 3 Dec
+2026), but 0075's constraint allows it deliberately. Blank is normalised to NULL
+in the function so the sender tests one case instead of two, and
+`chooseRecipient` trims again at its own boundary rather than trusting that.
+A nameless parent is greeted `Hello,` — never `Hello ,`, and never the literal
+placeholder, which is what reaches a household if a template is shipped
+unfilled.
+
+The returned shape **gains** a key and loses none, so a sender deployed before
+the migration keeps working: it reads the keys it knows and ignores the new one.
+That is why this needed no coordinated deploy.
+
 **`sent_to`: where it is addressed, and only when that is not derivable**
 (0087, task 045). Normally null. It is written by `signoff_approve` when an
 admin used the approvals page's address field to send one lesson to an address
