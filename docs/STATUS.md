@@ -1789,3 +1789,70 @@ Options that cannot sign stay visible and selectable. Recording one is a
 real thing an admin may need to do; the row then reads "held" rather than
 pretending a form will go out, so hiding them would hide the truth about a
 student.
+
+### Several relationships per student, one receiving (3 Dec 2026)
+
+Task 043, on `features/HRRAFEBAV-181` in both repos. `0083` re-keys
+`app.student_parent` on a surrogate id so a student may hold several
+relationships, with exactly one flagged `is_recipient` under a partial unique
+index and a check that only a type `signoff_can_sign()` accepts may hold it.
+0075’s guarantee is not weakened but moved: a primary key said "one row", this
+says "one row may receive, and only an eligible one".
+
+The portal lists every relationship in the panel with Remove on each row, and
+the roster row shows **the recipient** plus `+N`. `signoff_parent_recipient()`
+keeps its exact shape, asserted by a guard, so the sync is untouched.
+
+**Applied to dev, 3 Dec 2026**, along with the four before it (`0076` re-run,
+`0080`, `0081`, `0082`). The guards inside `0083` run on apply, so the primary
+key moving, the one-recipient index, the can-sign check and the `anon` revokes
+are all now proven rather than asserted on paper.
+
+Observed working on `/admin`: a student holding two relationships, the roster
+row showing the recipient with `+1`, and the panel listing both. What has
+**not** been watched end to end is a lesson sign-off actually emailing the
+flagged recipient — `signoff_parent_recipient()` keeps its shape and the sync
+was not touched, but that is an argument, not an observation.
+
+### Panel corrections from first real use (3 Dec 2026)
+
+Three things the studio hit within minutes of using the list:
+
+- **A Close button beside Save link**, reversing the removal of the old
+  "Done". The name was the problem, not the position — Done read as "save
+  and finish" beside a Save button. With several people listed the panel is
+  tall enough to push the row’s own Close off the screen.
+- **The badges are gone.** "cannot sign" repeated the relationship already
+  printed beside the name. The recipient is still named, as quiet text in the
+  row rather than a pill — without it, the row that receives and a row that
+  cannot sign look identical, both showing nothing but Remove.
+- **The warning no longer outlives its save.** It is computed from the
+  dropdown alone, so saving a spouse left "this student’s lessons will be
+  held" under a green "Tara Deegan saved as Spouse" — two messages about one
+  save, contradicting each other.
+
+### Blocker: `no-parent` is not in the `lesson_signoff` check constraint (3 Dec 2026)
+
+Found while grounding task 044. `chooseRecipient` returns `{ skip: 'no-parent' }`
+and `processLessonSignoff` writes it straight into `skip_reason`
+(`src/sync/lesson-signoff.ts:630`), but `lesson_signoff_skip_reason_check` is
+defined once in `0070` as `check (skip_reason in ('no-fi', 'multiple-fi',
+'missing-detail'))` and **no later migration alters it**.
+
+So the first lesson processed for a student with no parent mapping fails the
+upsert on a check violation (23514) — and that is 215 of 216 SDC students
+today. It is not a held lesson, it is a failed write: the row does not land at
+all, so the lesson is neither sent nor recorded as skipped, and the hourly pass
+retries it forever.
+
+Not yet seen in the wild because the sign-off job has not run at full tilt
+since 042 landed and the mapping table was empty until the admin page shipped.
+
+**Fixed in code the same day, unapplied.** `0085` replaces the constraint.
+`SKIP_REASONS` in `src/sync/lesson-signoff.ts` is now a runtime array with
+`SkipReason` derived from it — a union type vanishes at compile time, so nothing
+could compare it with the SQL — and
+`tests/lesson-signoff-skip-reasons.test.ts` holds the two together. That test
+reads the **last** migration to define the check, not the first: reading `0070`
+alone would have it agreeing with the bug. Proven by mutation, including
+deleting `0085` outright, which reproduces the original defect and goes red.
