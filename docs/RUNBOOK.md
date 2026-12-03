@@ -105,6 +105,7 @@ through the SMTP settings above.
 | `JOTFORM_API_HOST`   | coordinate | no        | `api.jotform.com`; `eu-api.jotform.com` / `hipaa-api.jotform.com` for accounts on those servers                                                                                               |
 | `SIGNOFF_TIMEZONE`   | coordinate | no        | the studio's IANA timezone for month-end reminders; default `America/New_York` (empty means the default)                                                                                      |
 | `SIGNOFF_REQUIRE_APPROVAL` | coordinate | no | **the approval gate (task 044). ON unless explicitly `false` or `0`** — a deployment that has not been told about this setting holds rather than emails a family. While it is on, the sync writes the lesson and stops: nothing reaches a parent until an admin presses Send in the portal's approval queue. Setting it to `false` is the **only** thing needed to end the testing phase — no migration, because approval is a column and not a status value (`0086`). Empty means the default (an unset GitHub secret arrives as `""`), and a misspelling such as `no` or `off` is a **config error** rather than a quiet `false` |
+| `SIGNOFF_ALLOW_TEST_RECIPIENT` | coordinate | no | **the chosen recipient (task 045). OFF unless explicitly `true` or `1`** — the opposite default from the gate above, and deliberately so: each flag defaults to its safer side. For a gate, safe means *hold*; for an override that points a child's lesson details away from their parent, safe means *not available*. While it is on, the approvals page shows an address field: fill it in and that send goes there instead of to the mapped parent — the **real** flow, approval and all, so the row still becomes `sent` and the parent will not receive that lesson afterwards. `sent_to` records where it went (`0087`), and the reminder ladder follows it. The address is stored **with the approval** (`0087`), not passed to the send, so the hourly release pass honours the same choice — an address living only in the HTTP call would be outside the backstop, and a timed-out call would release the lesson to the parent an hour later. The **service** enforces the flag on every path: a stored address with the flag off is **refused**, never quietly sent to the parent instead. Empty means the default; a misspelling such as `yes` or `on` is a **config error**. Testing scaffolding — delete it with the gate when the phase ends |
 | `PORTAL_SERVICE_TOKEN` | credential | yes | **the shared secret between the portal and this service** (task 044). The portal reads the approval queue and asks for an immediate send over `/api/signoff-approval` with it; it is the portal's `SIGNOFF_SERVICE_TOKEN`. Server-side only at both ends and never in a browser. Unset = that route answers 401 and the portal's approvals page says it is not configured — the gate still holds, and approved lessons still go out on the hourly release pass, because the approval is recorded in the database and not over HTTP. Rotate by setting the new value **here first**, then in the portal: this route also accepts `SYNC_TRIGGER_TOKEN`, so an overlap is not needed |
 
 **The master form's field unique names are code, not config**: `student`, `date`,
@@ -967,6 +968,40 @@ the queue for a week, the month-end email says so.
 `SIGNOFF_SERVICE_URL` / `SIGNOFF_SERVICE_TOKEN` (portal) is unset — see §1. The
 gate still holds, and approvals already recorded still go out on the hourly pass:
 only the queue page and the immediate send are affected.
+
+**Verifying one lesson end to end without emailing a family.** Pressing Send
+emails a real household, which is an awkward place to discover a broken link. So
+for the testing phase the approvals page can point one send at an address of your
+own. Turn it on (`SIGNOFF_ALLOW_TEST_RECIPIENT=true`, §1) and an address field
+appears beside each row.
+
+This runs the **real** flow — same approval, same re-checks, same builder, same
+SMTP — and changes only where the email goes. That is the point: a test that took
+a different path through the code would prove that path works, not this one.
+
+Two consequences, both deliberate:
+
+- **The lesson is consumed.** The row becomes `sent`, and a sent row is never
+  offered again, so the mapped parent will not receive that lesson's form. Use a
+  test student or a lesson you do not need signed.
+- **Reminders follow the address you typed**, not the mapping (`sent_to`,
+  `0087`). Otherwise the form would go to you and the +3-day reminder to the real
+  parent, chasing a signature for something they never received.
+
+The three re-checks still apply. A lesson WellnessLiving no longer marks attended
+is not sent anywhere, your own inbox included, and a student with nobody mapped
+who may sign is still refused — the override says where a form goes, never
+whether it may go.
+
+Turn it off again when the run is done:
+
+```bash
+vercel env rm SIGNOFF_ALLOW_TEST_RECIPIENT <env>
+```
+
+With it off, the field disappears, and a lesson already approved to a chosen
+address is **refused** by the release pass rather than quietly emailed to the
+parent instead.
 
 **Ending the phase is one setting, and nothing else:**
 

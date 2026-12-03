@@ -1,7 +1,7 @@
 # Status and plan
 
 Last updated **3 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 3 Dec update covers the `no-parent` constraint entry and the approval-gate entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+than none, because it is believed. (The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry and the chosen-recipient entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -864,6 +864,70 @@ why it is shaped that way.
 | Health views and RLS                    | ✅ applied + proven on the live DB (21 Aug 2026)          |
 
 ## In progress
+
+### The approvals queue never loaded, and nothing caught it (3 Dec 2026)
+
+`awaitingApproval` read the queue with `selectAll` and a `limit=`. `selectAll`
+pages with its own limit and offset, so it REFUSES a query carrying one: it
+threw a `SupabaseError` before a single request left the process, the route
+turned that into a 500, and the portal showed "the royalty service refused this
+portal's request" on every load. **The page had never worked** — the gate was
+holding lessons with no way to release them.
+
+Three things had to line up for this to ship, and all three are fixed:
+
+- `awaitingApproval` had **no test of its own**. It has five now.
+- The endpoint's tests **mock it out**, so they proved the route and nothing else.
+- The fakes were **looser than the real client** — they accepted a `selectAll`
+  query the client rejects. `assertSelectAllQuery` now holds both fakes to the
+  client's own rule, and the approval fake honours `approved_at=is.null` so the
+  two opposite queues can be told apart.
+
+A fake looser than the thing it stands in for is not a test double; it is a
+second implementation with different rules, and the tests then describe it
+rather than the system.
+
+### A sign-off can be pointed at a chosen address, so one lesson can be verified without emailing a family (3 Dec 2026)
+
+Task 045 (`Tasks/active/045-signoff-test-recipient/`), asked for directly during
+044's testing phase — no ticket. Subtask 184 wants one lesson proved end to end,
+and the only way to prove it was to email a real household first. Now the
+approvals page can carry an address field: type an address, press Send, and the
+**real** flow runs with the email going there instead of to the mapped parent.
+
+**Built:** `0087` (`sent_to`, and `signoff_approve` recreated as
+`(uuid, varchar default null)`), `SIGNOFF_ALLOW_TEST_RECIPIENT` through
+`flagDefaultOff` and **both** halves of `src/config/index.ts`, the `sent_to`
+branch in `releaseApprovedLesson` with its `override-not-allowed` verdict, the
+`sent_to` preference in `processReminder`, `allow_test_recipient` on the queue
+endpoint, and the two sign-off flags finally passed in `sync-run.yml`. Four
+mutations red, including turning the refusal into a fallback to the parent.
+
+**A hole found while wiring the portal, and closed.** The address started as a
+query parameter on the send-now endpoint. That put it outside the stored
+approval `lesson_signoff_release` falls back on: the approval would be recorded,
+the call would time out on a cold start, and the hourly pass would email **the
+mapped parent** while the portal told the admin their test send was queued — the
+exact failure the feature exists to prevent, arriving an hour late through the
+backstop meant to make it safe. The address is now part of the approval, so
+every path reads one row.
+
+**The trap this closes.** `processReminder` re-resolves the parent from the
+mapping every time, and for good reason — an admin who notices a form went to
+the wrong household fixes the mapping and the reminders follow. Left alone, an
+addressed send would have gone to the tester while the +3-day reminder went to
+the real parent, chasing a signature for a form they never received. So
+`sent_to` wins when set; null keeps meaning "ask the mapping", and ordinary
+lessons behave exactly as before.
+
+**Decided:** the complete flow rather than a preview — a test down a different
+code path proves that path, not this one. Which means the lesson is **consumed**:
+it becomes `sent`, so the mapped parent will not receive it afterwards. The flag
+defaults **off**, the opposite of the gate's default, because each flag defaults
+to its safer side.
+
+**Not done:** `0087` is not applied, the flag is not set anywhere, and no live
+run has happened. Testing scaffolding — it goes when the gate goes.
 
 ### The approval gate — all three subtasks code complete, `0086` **not applied**, no live run yet (3 Dec 2026)
 

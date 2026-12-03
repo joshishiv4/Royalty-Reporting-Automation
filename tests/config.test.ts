@@ -237,3 +237,56 @@ describe('loadConfig', () => {
     }
   });
 });
+
+describe('SIGNOFF_ALLOW_TEST_RECIPIENT - the chosen recipient (task 045)', () => {
+  // THE OPPOSITE DEFAULT FROM THE GATE, and for the same reason: each flag
+  // defaults to its safer side. A deployment that has never heard of this
+  // setting must not offer a way to point a child's lesson details away from
+  // their parent.
+  it('is off by default', async () => {
+    const config = await loadConfig({
+      processEnv: { APP_ENV: 'dev' },
+      provider: new FakeProvider(),
+    });
+    expect(config.signoff.allowTestRecipient).toBe(false);
+  });
+
+  it('reads an empty value as the default, not as an error', async () => {
+    const config = await loadConfig({
+      processEnv: { APP_ENV: 'dev', SIGNOFF_ALLOW_TEST_RECIPIENT: '' },
+      provider: new FakeProvider(),
+    });
+    expect(config.signoff.allowTestRecipient).toBe(false);
+  });
+
+  // Also proves the value is MAPPED in config/index.ts. A flag declared in the
+  // schema and never mapped reads as false forever, which looks exactly like
+  // "the feature is off" - the quietest way for a setting to do nothing.
+  it('turns on only on an explicit true or 1', async () => {
+    for (const v of ['true', '1', 'True']) {
+      const config = await loadConfig({
+        processEnv: { APP_ENV: 'dev', SIGNOFF_ALLOW_TEST_RECIPIENT: v },
+        provider: new FakeProvider(),
+      });
+      expect(config.signoff.allowTestRecipient, v).toBe(true);
+    }
+    for (const v of ['false', '0', 'FALSE']) {
+      const config = await loadConfig({
+        processEnv: { APP_ENV: 'dev', SIGNOFF_ALLOW_TEST_RECIPIENT: v },
+        provider: new FakeProvider(),
+      });
+      expect(config.signoff.allowTestRecipient, v).toBe(false);
+    }
+  });
+
+  it('rejects a misspelling instead of reading it as on', async () => {
+    for (const v of ['yes', 'on', 'enabled']) {
+      const error: unknown = await loadConfig({
+        processEnv: { APP_ENV: 'dev', SIGNOFF_ALLOW_TEST_RECIPIENT: v },
+        provider: new FakeProvider(),
+      }).catch((e: unknown) => e);
+      expect(error, v).toBeInstanceOf(ConfigValidationError);
+      expect((error as ConfigValidationError).message, v).toContain('SIGNOFF_ALLOW_TEST_RECIPIENT');
+    }
+  });
+});

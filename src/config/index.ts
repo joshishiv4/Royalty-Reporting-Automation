@@ -87,6 +87,7 @@ export async function loadConfig(input: LoadConfigInput = {}): Promise<AppConfig
     JOTFORM_API_KEY: processEnv.JOTFORM_API_KEY,
     SIGNOFF_TIMEZONE: processEnv.SIGNOFF_TIMEZONE,
     SIGNOFF_REQUIRE_APPROVAL: processEnv.SIGNOFF_REQUIRE_APPROVAL,
+    SIGNOFF_ALLOW_TEST_RECIPIENT: processEnv.SIGNOFF_ALLOW_TEST_RECIPIENT,
     GOOGLE_OAUTH_HOST: processEnv.GOOGLE_OAUTH_HOST,
     GOOGLE_DRIVE_API_HOST: processEnv.GOOGLE_DRIVE_API_HOST,
     GOOGLE_SHEETS_API_HOST: processEnv.GOOGLE_SHEETS_API_HOST,
@@ -156,6 +157,7 @@ export async function loadConfig(input: LoadConfigInput = {}): Promise<AppConfig
       apiKey: runtime.data.JOTFORM_API_KEY ?? null,
       timeZone: runtime.data.SIGNOFF_TIMEZONE,
       requireApproval: runtime.data.SIGNOFF_REQUIRE_APPROVAL,
+      allowTestRecipient: runtime.data.SIGNOFF_ALLOW_TEST_RECIPIENT,
       drive: Object.freeze({
         oauthHost: runtime.data.GOOGLE_OAUTH_HOST ?? null,
         apiHost: runtime.data.GOOGLE_DRIVE_API_HOST ?? null,

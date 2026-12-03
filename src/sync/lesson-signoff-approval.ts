@@ -47,7 +47,7 @@ import type { SupabaseClient } from '../supabase/client.js';
  * not have.
  */
 const RELEASE_COLUMNS =
-  'id,k_visit,uid,status,sent_at,reminder_count,dtl_start_local,student_name,teacher_name,course_code,fi_title';
+  'id,k_visit,uid,status,sent_at,reminder_count,dtl_start_local,student_name,teacher_name,course_code,fi_title,sent_to';
 
 /** `status = 'pending' and approved_at is not null` - approved, not yet sent. */
 export async function approvedUnsent(db: SupabaseClient, kBusiness: string): Promise<string[]> {
@@ -69,6 +69,13 @@ export type ReleaseResult =
   | { readonly kind: 'no-parent' }
   /** A snapshotted field the form needs is missing. */
   | { readonly kind: 'missing-detail' }
+  /**
+   * The approval chose an address instead of the mapped parent, and this
+   * deployment does not allow that (task 045). NOTHING IS SENT - not to the
+   * chosen address, and emphatically not to the parent instead, which would be
+   * the form going somewhere the admin did not choose.
+   */
+  | { readonly kind: 'override-not-allowed' }
   | { readonly kind: 'send-failed'; readonly detail: string };
 
 interface ApprovalRow extends ReminderRow {
@@ -126,6 +133,17 @@ export async function releaseApprovedLesson(
     return { kind: 'no-parent' };
   }
 
+  // RE-CHECK 4: may this deployment send anywhere but the mapped parent?
+  //
+  // Enforced HERE rather than at the endpoint, so it covers the hourly release
+  // pass as well as the immediate send. A deployment with the flag off refuses
+  // the lesson outright - it does NOT quietly send to the parent instead, which
+  // would be the form going somewhere the admin did not choose, through the
+  // backstop that exists to make their click safe.
+  if (row.sent_to !== null && !signoff.allowTestRecipient) {
+    return { kind: 'override-not-allowed' };
+  }
+
   const fields = fieldsOf(row);
   if (fields === null) return { kind: 'missing-detail' };
 
@@ -135,11 +153,26 @@ export async function releaseApprovedLesson(
     kVisit: row.k_visit,
     url: buildPrefillUrl(signoff, fields),
   });
-  const result = await smtp.send({ to: recipient.email, subject: mail.subject, text: mail.text });
+  // WHERE IT GOES. `sent_to` is set only when an admin chose an address at
+  // approval time (0087); the parent is STILL resolved above in that case,
+  // because re-check 2 asks whether anybody may sign for this student and a
+  // chosen address does not answer that. Only the destination changes.
+  //
+  // Read from the ROW rather than passed in, so the hourly pass and the
+  // send-now endpoint cannot disagree about where one approval was addressed.
+  const result = await smtp.send({
+    to: row.sent_to ?? recipient.email,
+    subject: mail.subject,
+    text: mail.text,
+  });
   if (!result.ok) return { kind: 'send-failed', detail: result.detail ?? 'unknown error' };
 
   // `status=eq.pending` in the filter, so two runs racing each other cannot
   // both claim the send - the second update matches nothing.
+  // `sent_to` is not written here - the approval already put it there, or left
+  // it null. Null keeps meaning "the mapped parent, resolved fresh", which is
+  // what the reminder ladder then does, and why a corrected mapping still
+  // redirects it.
   await db.update(
     'lesson_signoff',
     { status: 'sent', sent_at: nowIso },
@@ -197,7 +230,17 @@ export async function awaitingApproval(
   signoff: SignoffConfig,
   limit = 200,
 ): Promise<AwaitingLesson[]> {
-  const rows = await db.selectAll<ApprovalRow>(
+  // `select`, NOT `selectAll`. selectAll pages until a short page comes back
+  // and sets its own limit and offset to do it, so it REFUSES a query that
+  // carries a limit of its own - a bounded queue is the one thing it cannot
+  // express. Calling it with `limit=` threw a SupabaseError before a single
+  // request left the process, which the route turned into a 500 and the portal
+  // showed as "the royalty service refused this portal's request".
+  //
+  // One request with a limit is also what this read actually wants: the queue
+  // is a page an admin reads by hand, and far more than `limit` rows is a
+  // backlog to be counted, not a list to be rendered.
+  const rows = await db.select<ApprovalRow>(
     'lesson_signoff',
     `k_business=eq.${kBusiness}&status=eq.pending&approved_at=is.null` +
       `&select=${RELEASE_COLUMNS},approved_at&order=dt_start_utc.asc&limit=${String(limit)}`,
