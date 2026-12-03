@@ -16,11 +16,11 @@
 - [x] Revoke `anon` by name from anything new in `public`, and assert it (the 0080 lesson)
 
 ### Portal
-- [ ] Panel lists every relationship, each with its own Remove
-- [ ] Search / dropdown / Save move below the list and add to it
-- [ ] Roster row shows **the recipient** plus `+N` for the others; one relationship shows no count
-- [ ] Choose which relationship receives
-- [ ] Removing the recipient leaves the student held — no silent promotion
+- [x] Panel lists every relationship, each with its own Remove
+- [x] Search / dropdown / Save move below the list and add to it
+- [x] Roster row shows **the recipient** plus `+N` for the others; one relationship shows no count
+- [x] Choose which relationship receives
+- [x] Removing the recipient leaves the student held — no silent promotion
 
 ### Docs and proof
 - [x] Correct 0075's header, DATA-MODEL and ARCHITECTURE, which all say one row per student
@@ -29,7 +29,7 @@
 ## Last step
 *One line summary of where work paused. Updated whenever a session ends.*
 
-Database half done and committed (0083 plus the doc corrections). Portal foundation done: types, three helpers, tests, mutation. The list UI is next, and needs 0083 applied before it can read anything.
+Both halves written and committed. **0083 has never run against a database**, so nothing here is proven end to end — applying it to dev is the next step, and the acceptance criteria cannot be ticked until then.
 
 ## Blockers
 *Anything preventing progress. Empty when there are none.*
@@ -51,3 +51,8 @@ a decision is made, or a blocker is encountered. Newest entries at the bottom.*
 - Corrected 0075’s header, table comment and uid comment, plus DATA-MODEL and ARCHITECTURE. 0075 is "safe to re-run", so a stale comment there would have been *reinstated on the table* by a re-run rather than merely left wrong.
 - Portal: `RelationshipRow`, `relationship_count` on `RosterRow`, `relationshipMore()`, `recipientOf()`, `removalLeavesNoRecipient()`. 95 tests, five mutations red — one exposed a missing case where the recipient is already gone and removing a sibling must not warn.
 - Sync repo: 1174 tests, lint and typecheck clean. Portal: 95 tests, typecheck and build clean. **0083 is unapplied and has never run against a database.**
+- Portal UI: `RelationshipList`, the panel rewired around it, and the roster row showing the recipient plus `+N`.
+- API: PUT became an **insert** (the upsert’s conflict target was the student, which is why recording the father deleted the mother); DELETE takes an `id` rather than a `uid`, which would now remove every relationship a student has; PATCH moves the recipient through `signoff_set_recipient` in one request; GET reads the list when the panel opens.
+- Dropped `recipientOf()` from the foundation commit — the server flattens the recipient onto the roster row and flags it in the list, so nothing called it. A tested export that nothing calls is still dead code.
+- Portal: 92 tests, four mutations red, typecheck and build clean. Sync: 1174 tests, lint and typecheck clean.
+- **Not done:** 0083 unapplied, so no acceptance criterion is verified against real data; there is no DOM test harness in the portal, so the markup itself is untested.

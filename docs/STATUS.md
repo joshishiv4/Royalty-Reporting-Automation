@@ -1789,3 +1789,21 @@ Options that cannot sign stay visible and selectable. Recording one is a
 real thing an admin may need to do; the row then reads "held" rather than
 pretending a form will go out, so hiding them would hide the truth about a
 student.
+
+### Several relationships per student, one receiving (3 Dec 2026)
+
+Task 043, on `features/HRRAFEBAV-181` in both repos. `0083` re-keys
+`app.student_parent` on a surrogate id so a student may hold several
+relationships, with exactly one flagged `is_recipient` under a partial unique
+index and a check that only a type `signoff_can_sign()` accepts may hold it.
+0075’s guarantee is not weakened but moved: a primary key said "one row", this
+says "one row may receive, and only an eligible one".
+
+The portal lists every relationship in the panel with Remove on each row, and
+the roster row shows **the recipient** plus `+N`. `signoff_parent_recipient()`
+keeps its exact shape, asserted by a guard, so the sync is untouched.
+
+**Blocked on applying it.** `0083` has never run against a database, and the
+four migrations before it (`0076` re-run, `0080`, `0081`, `0082`) are also
+unapplied. Until they land, nothing in task 043 is verified end to end — the
+guards inside `0083` are themselves unproven, since they only run on apply.
