@@ -1,5 +1,5 @@
 import type { AppConfig, SignoffConfig } from '../config/schema.js';
-import type { SmtpClient } from '../notify/smtp.js';
+import { htmlEmail, htmlLink, type SmtpClient } from '../notify/smtp.js';
 import type { SupabaseClient } from '../supabase/client.js';
 
 /**
@@ -94,6 +94,13 @@ export interface ParentMapping {
   readonly parent_uid: string | null;
   readonly relationship_type: string;
   readonly parent_email: string | null;
+  /**
+   * The parent's first name, for the email's greeting (0088). NULL for a
+   * typed-address mapping - WL has no profile to read a name from - and for a
+   * person whose first_name is unset. The greeting falls back to a plain
+   * "Hello," rather than inventing one.
+   */
+  readonly parent_first_name?: string | null;
   readonly can_sign: boolean;
 }
 
@@ -125,13 +132,16 @@ export const NEVER_A_SIGNER: ReadonlyArray<string> = ['child', 'dependent', 'car
 
 export function chooseRecipient(
   mapping: ParentMapping | null,
-): { email: string } | { skip: 'no-parent' } {
+): { email: string; firstName: string | null } | { skip: 'no-parent' } {
   if (mapping === null) return { skip: 'no-parent' };
   if (NEVER_A_SIGNER.includes(mapping.relationship_type)) return { skip: 'no-parent' };
   if (!mapping.can_sign) return { skip: 'no-parent' };
   const email = mapping.parent_email?.trim() ?? '';
   if (email.length === 0) return { skip: 'no-parent' };
-  return { email };
+  // Blank is the same as absent. 0088 already returns NULL for a blank name,
+  // but this is the boundary the sender trusts, so it does not rely on that.
+  const name = mapping.parent_first_name?.trim() ?? '';
+  return { email, firstName: name.length === 0 ? null : name };
 }
 
 /**
@@ -318,41 +328,78 @@ export interface SignoffEmailInput extends SignoffFields {
   readonly lessonTime: string;
   readonly kVisit: string;
   readonly url: string;
+  /** The parent's first name, or null/absent: the greeting degrades to "Hello,". */
+  readonly firstName?: string | null;
+  /**
+   * A line placed above the greeting, for the reminder ladder's "still waiting
+   * for a signature". Here rather than prepended by the caller because `html`
+   * is a whole document - a caller cannot prepend a paragraph to it without
+   * rebuilding it, and a second builder is a second thing to drift.
+   */
+  readonly prefix?: string;
 }
 
+/** The anchor text the studio asked for on the form link. */
+export const SIGNOFF_LINK_LABEL = 'Review & Sign Form';
+
 /**
- * One email per lesson, to the student's parent. Plain text; smtp.ts adds HTML.
+ * One email per lesson, to the student's parent.
  *
- * WRITTEN FOR A PARENT, NOT FOR STAFF (task 042). The first version went to the
- * studio admin, who knew what a "sign-off" was and what to do with it. This one
- * is read cold by somebody who was not expecting it, so it names the student in
- * the subject, says who it is from before it asks for anything, and gives the
- * lesson details they are being asked to confirm. The WL visit id is gone: it
- * meant something to the admin and nothing to a parent.
+ * THE STUDIO WROTE THIS TEXT (3 Dec 2026) and it is reproduced as given. Task
+ * 042's version listed the lesson's details - Student, Date, Time, Teacher,
+ * Course Code, FI - so a parent reading it cold could see what they were
+ * confirming. This one does not; those details now appear only inside the form.
+ * That was the studio's call, made after the trade-off was put to them.
+ *
+ * "BEFORE THE SCHEDULED START TIME" IS THE STUDIO'S WORDING, AND IT DOES NOT
+ * MATCH WHEN THIS SENDS. The sign-off fires once WL marks the lesson ATTENDED,
+ * so the email reaches the parent AFTER the lesson. The studio was told, and
+ * chose to keep both the wording and the attendance trigger. Do not "fix" the
+ * copy to match the trigger, or the trigger to match the copy, without asking
+ * them - this paragraph is here so the next reader does not take it for a bug.
+ *
+ * TWO BODIES, ONE SOURCE. `text` is what a plain-text client shows, and it
+ * carries the bare URL, because an anchor is invisible there. `html` is the same
+ * words with the URL behind the label. Both are built here, from the same
+ * strings, so they cannot drift - and the mailer sends `html` as given rather
+ * than reconstructing it from `text`.
  */
-export function signoffEmail(input: SignoffEmailInput): { subject: string; text: string } {
+export function signoffEmail(input: SignoffEmailInput): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  // A nameless parent is greeted plainly. Never "Hello ," and never the
+  // placeholder: see 0088 for the two mappings that have no name to give.
+  const name = input.firstName?.trim() ?? '';
+  const greeting = name.length === 0 ? 'Hello,' : 'Hello ' + name + ',';
+
+  const ask =
+    'Please review and sign the Jotform for ' +
+    input.studentName +
+    "'s lesson on " +
+    input.lessonDate +
+    ' before the scheduled start time.';
+  const closing =
+    'We must receive the signed form before the lesson can begin. If any ' +
+    'details look incorrect, please reply to this email before signing so we ' +
+    'can help.';
+  const sender = 'Thank you!\nMusic for Everyone & The SPIN DJ Academy';
+
+  const lead = input.prefix === undefined ? [] : [input.prefix];
   return {
-    subject: `Please confirm ${input.studentName}'s lesson - ${input.lessonDate}`,
-    text: [
-      `${input.studentName} attended a lesson at The Spin DJ Academy, and we need`,
-      'a parent or guardian to confirm it on the Student Lesson Confirmation Form.',
-      '',
-      `Student: ${input.studentName}`,
-      `Date: ${input.lessonDate}`,
-      `Time: ${input.lessonTime}`,
-      `Teacher: ${input.teacherName}`,
-      `Course Code: ${input.courseCode}`,
-      `FI: ${input.fiTitle}`,
-      '',
-      'The form below already has these details filled in - please check them,',
-      'sign, and submit:',
-      input.url,
-      '',
-      'If anything above looks wrong, please reply to this email instead of',
-      'signing, and we will correct it.',
-      '',
-      'The Spin DJ Academy',
-    ].join('\n'),
+    subject: 'Please confirm ' + input.studentName + "'s lesson - " + input.lessonDate,
+    text: [...lead, greeting, ask, SIGNOFF_LINK_LABEL + ': ' + input.url, closing, sender].join(
+      '\n\n',
+    ),
+    html: htmlEmail([
+      ...lead,
+      greeting,
+      ask,
+      htmlLink(input.url, SIGNOFF_LINK_LABEL),
+      closing,
+      sender,
+    ]),
   };
 }
 
@@ -715,16 +762,22 @@ export async function processLessonSignoff(
     fiTitle: (fi as { title: string }).title,
     lessonId,
   };
+  // Narrowed by the skip above: a recipient that could not sign became
+  // 'no-parent' and returned, so reaching here means an address was resolved.
+  const chosen = recipient as { email: string; firstName: string | null };
   const mail = signoffEmail({
     ...fields,
     lessonTime: lessonTime ?? '',
     kVisit,
     url: buildPrefillUrl(signoff, fields),
+    firstName: chosen.firstName,
   });
-  // Narrowed by the skip above: a recipient that could not sign became
-  // 'no-parent' and returned, so reaching here means an address was resolved.
-  const to = (recipient as { email: string }).email;
-  const result = await smtp.send({ to, subject: mail.subject, text: mail.text });
+  const result = await smtp.send({
+    to: chosen.email,
+    subject: mail.subject,
+    text: mail.text,
+    html: mail.html,
+  });
   if (!result.ok) return { kind: 'send-failed', detail: result.detail ?? 'unknown error' };
 
   await db.update(

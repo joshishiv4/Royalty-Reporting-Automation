@@ -283,6 +283,7 @@ function world(over: Partial<World> = {}): World {
         parent_uid: 'par',
         relationship_type: 'parent',
         parent_email: 'parent@example.test',
+        parent_first_name: 'Ryan',
         can_sign: true,
       },
     },
@@ -410,8 +411,10 @@ describe('processLessonSignoff', () => {
     // address is still configured here, so this would still read
     // 'admin@example.test' if the old behaviour came back.
     expect(sent[0]?.to).toBe('parent@example.test');
-    expect(sent[0]?.text).toContain('Date: Tuesday, November 24, 2026');
-    expect(sent[0]?.text).toContain('Time: 5:30 PM');
+    // The date is in the ask line now, not a detail block: the studio's text
+    // dropped the block (3 Dec 2026), so this asserts the parent can still see
+    // WHICH lesson is being confirmed.
+    expect(sent[0]?.text).toContain("Test Student's lesson on Tuesday, November 24, 2026");
     expect(sent[0]?.text).toContain('https://form.example.test/42?student=Test%20Student');
     expect(sent[0]?.text).toContain(`&fi=ISS&lessonId=${SIGNOFF_ID}`);
     // Only a still-pending row is flipped: never overwrite a later state.
@@ -471,7 +474,9 @@ describe('processLessonSignoff', () => {
     const { smtp, sent } = fakeSmtp();
     expect(await run(db, smtp)).toEqual({ kind: 'sent' });
     expect(upserts[0]).toMatchObject({ teacher_name: 'Test Teacher' });
-    expect(sent[0]?.text).toContain('Teacher: Test Teacher');
+    // The email no longer lists the teacher, so the prefilled FORM is where
+    // this has to show up - that is what the parent signs.
+    expect(sent[0]?.text).toContain('teacherName=Test%20Teacher');
   });
 
   it('skips missing-detail rather than send a form with a blank teacher', async () => {
@@ -580,16 +585,44 @@ const mapping = (over: Partial<ParentMapping> = {}): ParentMapping => ({
   parent_uid: 'par',
   relationship_type: 'parent',
   parent_email: 'parent@example.test',
+  parent_first_name: 'Ryan',
   can_sign: true,
   ...over,
 });
 
 describe('chooseRecipient', () => {
   it('returns the parent address for a relationship that may sign', () => {
-    expect(chooseRecipient(mapping())).toEqual({ email: 'parent@example.test' });
+    expect(chooseRecipient(mapping())).toEqual({
+      email: 'parent@example.test',
+      firstName: 'Ryan',
+    });
     expect(chooseRecipient(mapping({ relationship_type: 'guardian' }))).toEqual({
       email: 'parent@example.test',
+      firstName: 'Ryan',
     });
+  });
+
+  // 0088 returns NULL for a typed-address mapping and for a person with no
+  // first name; a deployment running the OLD function returns the key not at
+  // all. All three must come out as null, because the greeting is the only
+  // thing downstream and "Hello undefined," would reach a family.
+  it('reports no first name as null, however it is missing', () => {
+    // The key ABSENT is the pre-0088 database, which is what production answers
+    // with until the migration is applied - so it is built by deleting the key,
+    // not by setting it to undefined, which is a different thing on the wire.
+    const absent: ParentMapping = { ...mapping() };
+    delete (absent as { parent_first_name?: string | null }).parent_first_name;
+
+    for (const m of [
+      mapping({ parent_first_name: null }),
+      mapping({ parent_first_name: '   ' }),
+      absent,
+    ]) {
+      expect(chooseRecipient(m), JSON.stringify(m)).toEqual({
+        email: 'parent@example.test',
+        firstName: null,
+      });
+    }
   });
 
   it('holds a student nobody has mapped', () => {
@@ -621,7 +654,7 @@ describe('chooseRecipient', () => {
 });
 
 describe('the sign-off email a parent receives', () => {
-  const mail = () =>
+  const mail = (firstName: string | null = 'Ryan') =>
     signoffEmail({
       studentName: 'Test Student',
       lessonDate: 'Tuesday, November 24, 2026',
@@ -632,6 +665,7 @@ describe('the sign-off email a parent receives', () => {
       lessonId: SIGNOFF_ID,
       kVisit: 'v1',
       url: 'https://form.example.test/42?student=Test%20Student',
+      firstName,
     });
 
   it('names the student in the subject, so it is not mistaken for spam', () => {
@@ -640,9 +674,108 @@ describe('the sign-off email a parent receives', () => {
     );
   });
 
-  it('says who it is from and what is being asked before it asks', () => {
-    expect(mail().text).toContain('The Spin DJ Academy');
-    expect(mail().text).toContain('parent or guardian to confirm');
+  // THE STUDIO'S WORDING, CHARACTER FOR CHARACTER (3 Dec 2026). Asserted whole
+  // rather than by keyword: this text was written by the people who answer the
+  // replies, and a well-meant edit to one line is exactly what this catches.
+  it('is the text the studio wrote, exactly', () => {
+    expect(mail().text).toBe(
+      [
+        'Hello Ryan,',
+        '',
+        "Please review and sign the Jotform for Test Student's lesson on Tuesday, " +
+          'November 24, 2026 before the scheduled start time.',
+        '',
+        'Review & Sign Form: https://form.example.test/42?student=Test%20Student',
+        '',
+        'We must receive the signed form before the lesson can begin. If any details ' +
+          'look incorrect, please reply to this email before signing so we can help.',
+        '',
+        'Thank you!',
+        'Music for Everyone & The SPIN DJ Academy',
+      ].join('\n'),
+    );
+  });
+
+  // A parent with no name on file - a typed-address mapping, or a person row
+  // with no first_name (both allowed, see 0088). "Hello ," would be worse than
+  // no name at all, and the placeholder would be worse still.
+  it('greets a nameless parent plainly, never "Hello ," and never a placeholder', () => {
+    expect(mail(null).text.startsWith('Hello,\n')).toBe(true);
+    expect(mail(null).text).not.toContain('Hello ,');
+    expect(mail(null).text).not.toContain('First Name');
+    // Whitespace is the same as absent: the name is trimmed before it is judged.
+    expect(mail('   ').text.startsWith('Hello,\n')).toBe(true);
+  });
+
+  // The plain-text half must carry the URL itself. An anchor is invisible to a
+  // text-only client, so a parent reading one would have nothing to click.
+  it('carries the bare URL in the text, and the label as an anchor in the HTML', () => {
+    const m = mail();
+    expect(m.text).toContain('Review & Sign Form: https://form.example.test/42');
+    expect(m.html).toContain(
+      '<a href="https://form.example.test/42?student=Test%20Student">Review &amp; Sign Form</a>',
+    );
+    // The label is NOT left as a bare URL in the HTML half.
+    expect(m.html).not.toContain('Review &amp; Sign Form: https');
+  });
+
+  // The URL is built from configuration and a lesson id. A quote in either
+  // would close the href and let the remainder become markup.
+  it('escapes the URL it puts in the HTML href', () => {
+    const m = signoffEmail({
+      studentName: 'Test Student',
+      lessonDate: 'Tuesday, November 24, 2026',
+      lessonTime: '5:30 PM',
+      teacherName: 'Test Teacher',
+      courseCode: 'MUSIC FOR EVERYONE',
+      fiTitle: 'ISS',
+      lessonId: SIGNOFF_ID,
+      kVisit: 'v1',
+      url: 'https://form.example.test/42?x="><script>alert(1)</script>',
+      firstName: 'Ryan',
+    });
+    expect(m.html).not.toContain('<script>');
+    expect(m.html).toContain('&quot;&gt;&lt;script&gt;');
+  });
+
+  // The student's name is the parent's own child, but it still goes through the
+  // escaper: it comes from WL, and WL does not promise HTML-safe names.
+  it('escapes the student name in the HTML', () => {
+    const m = signoffEmail({
+      studentName: 'Bobby <b>Tables</b>',
+      lessonDate: 'Tuesday, November 24, 2026',
+      lessonTime: '5:30 PM',
+      teacherName: 'Test Teacher',
+      courseCode: 'MUSIC FOR EVERYONE',
+      fiTitle: 'ISS',
+      lessonId: SIGNOFF_ID,
+      kVisit: 'v1',
+      url: 'https://form.example.test/42',
+      firstName: 'Ryan',
+    });
+    expect(m.html).not.toContain('<b>Tables</b>');
+    expect(m.html).toContain('&lt;b&gt;Tables&lt;/b&gt;');
+  });
+
+  // The reminder ladder's line, which has to appear in BOTH bodies. `html` is a
+  // whole document, so a caller prepending to `text` alone would send a
+  // reminder whose HTML half never mentions that it is one.
+  it('puts the prefix above the greeting in both bodies', () => {
+    const m = signoffEmail({
+      studentName: 'Test Student',
+      lessonDate: 'Tuesday, November 24, 2026',
+      lessonTime: '5:30 PM',
+      teacherName: 'Test Teacher',
+      courseCode: 'MUSIC FOR EVERYONE',
+      fiTitle: 'ISS',
+      lessonId: SIGNOFF_ID,
+      kVisit: 'v1',
+      url: 'https://form.example.test/42',
+      firstName: 'Ryan',
+      prefix: 'REMINDER - still waiting.',
+    });
+    expect(m.text.startsWith('REMINDER - still waiting.\n\nHello Ryan,')).toBe(true);
+    expect(m.html).toContain('<p>REMINDER - still waiting.</p><p>Hello Ryan,</p>');
   });
 
   // The WL visit id meant something to the admin who used to receive this and
