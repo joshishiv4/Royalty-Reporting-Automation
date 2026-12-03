@@ -903,11 +903,32 @@ mine was missing, so `SIGNOFF_REQUIRE_APPROVAL=false` would have been silently
 ignored and every deployment would have held forever. Caught by the config test
 asserting that `false` turns it off, not by typecheck.
 
-**Not built yet:** subtask `183` (the two service endpoints and the portal queue
-page) and subtask `184` (the "Awaiting approval" count in the month-end report and
-the sheet, the live end-to-end run). Until `183` lands there is no screen to
-approve from — the gate can be exercised by calling `signoff_approve` directly and
-watching the next pass send, which is how it was tested.
+**Subtask `183` is also code complete (3 Dec 2026)**, in both repositories.
+`api/signoff-approval.ts` serves the queue — each lesson with **the prefilled
+link built by the code that sends it** — and takes a `POST ?id=` to email one
+now, re-checking at send time. In the portal: `app/lib/signoff-service.ts`,
+`app/api/v1/admin/signoff-queue/route.ts`, `/admin/approvals` and a second rail
+entry beside Parent mapping. 21 portal tests and 15 route tests; twelve more
+mutations red across the two.
+
+The service owns the queue because a link builder copied into the portal could
+drift from the one that sends, and the admin would then approve a link that looks
+right while a different one is emailed — the one failure a review gate must not
+have. The portal answers "is this an admin", because the service knows a token
+and not a human; and the GET route's own `currentIsAdmin()` is the **only** gate
+on that data, since the service reads those lessons as service_role with no RLS
+behind it. The approval is written to the database before the service is called,
+so a failed call answers `approved: true, sent: false` and the release pass
+finishes the job.
+
+Needs two new settings to work: `PORTAL_SERVICE_TOKEN` here and
+`SIGNOFF_SERVICE_URL` / `SIGNOFF_SERVICE_TOKEN` in the portal. Unset means the
+approvals page says so; the gate still holds either way, because the approval
+never travels over HTTP.
+
+**Not built yet:** subtask `184` — the "Awaiting approval" count in the month-end
+report and the Google Sheet, and the live end-to-end run with a real email,
+followed by a run with the flag off.
 
 **Blocked on apply.** `0084`, `0085` and `0086` are all unapplied. `0085`
 must land first or the sync cannot write a `no-parent` skip at all.

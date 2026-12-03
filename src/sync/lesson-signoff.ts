@@ -756,7 +756,16 @@ async function teacherName(
   return personName(db, `k_staff=eq.${row.k_staff}`);
 }
 
-async function personName(db: SupabaseClient, filter: string): Promise<string | null> {
+/**
+ * A person's display name from `public.person`, or null.
+ *
+ * Exported for the approval queue (task 044), which needs the mapped parent's
+ * name beside their address: the portal's own signoff_student_relations is
+ * gated on app.current_is_admin() and so returns nothing to the service role.
+ * A second copy of "first and last, trimmed, empty is null" is a second thing
+ * to keep in step.
+ */
+export async function personName(db: SupabaseClient, filter: string): Promise<string | null> {
   const rows = await db.select<{ first_name: string | null; last_name: string | null }>(
     'person',
     `${filter}&select=first_name,last_name&limit=1`,

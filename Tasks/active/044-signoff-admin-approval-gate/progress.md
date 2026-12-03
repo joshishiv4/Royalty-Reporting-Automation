@@ -9,9 +9,9 @@
 - [x] **Phase 1** `processLessonSignoff` returns `awaiting-approval` and leaves the row `pending`
 - [x] **Phase 1** The pass that sends approved-but-unsent lessons
 - [x] **Phase 1** Prove the flag off is identical to today, by test
-- [ ] **Phase 2 (183)** Service: bearer-authed queue and send-now endpoints, re-checking at send time
-- [ ] **Phase 2** Portal: the queue page, its navigation entry, the admin-checked proxy routes
-- [ ] **Phase 2** Portal config: service URL and shared token, server-side only
+- [x] **Phase 2 (183)** Service: bearer-authed queue and send-now endpoints, re-checking at send time
+- [x] **Phase 2** Portal: the queue page, its navigation entry, the admin-checked proxy routes
+- [x] **Phase 2** Portal config: service URL and shared token, server-side only
 - [ ] **Phase 3 (184)** "Awaiting approval" count in the month-end email and the sheet
 - [ ] **Phase 3** RUNBOOK, DATA-MODEL, ARCHITECTURE, STATUS
 - [ ] **Phase 3** Live end-to-end run, then a run with the flag off
@@ -20,7 +20,7 @@
 ## Last step
 *One line summary of where work paused. Updated whenever a session ends.*
 
-Phase 1 (subtask 182) is code complete on `features/HRRAFEBAV-182` and unapplied. Next: subtask 183 — the two service endpoints and the portal queue page.
+Phases 1 and 2 (subtasks 182, 183) are code complete on `features/HRRAFEBAV-182` in both repositories, unapplied and unpushed. Next: subtask 184 — the "Awaiting approval" count in the report and the sheet, then a live run.
 
 ## Blockers
 *Anything preventing progress. Empty when there are none.*
@@ -59,3 +59,50 @@ Found HRRAFEBAV-181 with subtasks 182 (the gate), 183 (the queue and endpoints) 
 **A defect the tests found, worth recording.** The flag was declared in the schema and consumed by the sync but never read from the environment: `loadConfig` maps each sign-off setting by name and mine was missing. Typecheck was clean, every sync test passed, and `SIGNOFF_REQUIRE_APPROVAL=false` would have been silently ignored — every deployment holding forever with no way to turn the gate off, which is the exact promise the ticket makes. Caught only by the config test asserting that `false` turns it off. The lesson is that a flag needs a test at the config boundary, not just at the behaviour it gates.
 
 **Decisions taken while building, beyond the ticket.** The release pass runs whether or not the gate is on, so a lesson approved while it was on still goes out after the setting changes. `signoff_approve` is idempotent and does not move `approved_at` on a second call, because the portal approves first and sends second and a retried click must not be an error. `approved_by` has no foreign key to `auth.users`, so the record of who released a child's form outlives the approver's account.
+
+### 2026-12-03 — phase 2 built (subtask 183)
+
+**Service.** `api/signoff-approval.ts`: `GET` returns the awaiting lessons,
+`POST ?id=` emails one now. One route for both, for the reason `sync-job.ts`
+gives for being one route for six jobs — two files are two copies of the same
+auth, and the day one drifts is the day the send refuses a caller the queue
+accepts. `awaitingApproval` in `lesson-signoff-approval.ts` builds each row's
+link with `buildPrefillUrl`, the same builder the send uses.
+
+**Portal.** `app/lib/signoff-service.ts` (never throws; every failure is a typed
+reason), `app/api/v1/admin/signoff-queue/route.ts` (GET + POST),
+`/admin/approvals`, `ApprovalQueue.tsx`, and a second rail entry — the shell's
+`activeTab` now follows the URL instead of being hard-coded to `mapping`.
+
+**The two guards are different things, and that is the thing to remember here.**
+POST is guarded by the database: it calls `signoff_approve`, whose own
+`app.current_is_admin()` refuses a non-admin, which is the shape every admin
+write in the portal already has. GET cannot be — the queue comes over HTTP from
+the service, which reads those lessons as service_role with **no RLS behind it**
+— so `currentIsAdmin()` in the route and on the page is the only gate on a list
+of children's lessons and their parents' addresses. Written on both, and said
+plainly in both files, because this is the one place in the portal where
+forgetting that check leaks data rather than returning an empty list.
+
+**Decisions.** The approval is written before the service is called, so a POST
+can answer `approved: true, sent: false` and that is not an error — the release
+pass finishes it, and the page says "it will be emailed on the next pass" rather
+than "failed". A 200 with `ok: false` is the service refusing that lesson and is
+shown as itself (no longer attended, no longer a parent who may sign); a 502 is a
+failure of the call and is not. Half-configured counts as unconfigured: a URL
+with no token would produce a 401 that reads as "refused" rather than "somebody
+has not finished the setup". Neither the URL nor the token is ever logged.
+
+**Verified.** Sync: 1217 tests, lint/format/typecheck clean. Portal: 113 tests,
+`next build` clean with `/admin/approvals` and `/api/v1/admin/signoff-queue` in
+the route list. Twelve mutations red across the two halves — the bearer check
+never refusing, the uuid check removed, a failed send reported 200, every refusal
+collapsed to 500, the not-configured check removed, an error leaking its message,
+a missing `require_approval` read as off, trailing slashes kept, a URL with no
+token counted as configured, any 200 counted as sent, a 502 reported as a refusal
+of the lesson, and the host and token put in the log.
+
+**New settings, both halves unset by default.** `PORTAL_SERVICE_TOKEN` in the
+service; `SIGNOFF_SERVICE_URL` and `SIGNOFF_SERVICE_TOKEN` in the portal. Unset
+means the approvals page says so — and the gate still holds, because the approval
+is recorded in the database and never travels over HTTP.

@@ -24,8 +24,10 @@ import {
   ID_VISIT_ATTENDED,
   buildPrefillUrl,
   chooseRecipient,
+  formatLessonDate,
   formatLessonTime,
   parentMapping,
+  personName,
   signoffEmail,
 } from './lesson-signoff.js';
 import { fieldsOf, type ReminderRow } from './lesson-signoff-remind.js';
@@ -144,4 +146,92 @@ export async function releaseApprovedLesson(
     `id=eq.${lessonId}&status=eq.pending`,
   );
   return { kind: 'sent' };
+}
+
+/**
+ * One row of the approval queue, as the portal renders it.
+ *
+ * `url` IS THE LINK THAT WILL BE EMAILED, built here by the same
+ * `buildPrefillUrl` the send uses, from the same row. The portal is given the
+ * finished link and never assembles one: a second builder in the other
+ * repository could drift from this one, and then the admin approves a link that
+ * looks right while a different link is emailed. That is the one failure a
+ * review gate must not have, so the builder stays in the service that sends.
+ */
+export interface AwaitingLesson {
+  readonly id: string;
+  readonly k_visit: string;
+  /** "Tuesday, November 24, 2026" - the local lesson date, never shifted. */
+  readonly lesson_date: string | null;
+  /** "5:30 PM". */
+  readonly lesson_time: string | null;
+  readonly student_name: string | null;
+  readonly teacher_name: string | null;
+  readonly course_code: string;
+  readonly fi_title: string | null;
+  /** The mapped parent's name, or null when the mapping is an address only. */
+  readonly parent_name: string | null;
+  readonly parent_email: string | null;
+  readonly relationship_type: string | null;
+  readonly url: string | null;
+  readonly approved_at: string | null;
+}
+
+/**
+ * Every lesson waiting for an admin: `status = 'pending' and approved_at is
+ * null`, oldest first.
+ *
+ * THE MIRROR OF `approvedUnsent`, and the two conditions are opposites on
+ * purpose - a lesson is in exactly one of the two sets, so nothing can be both
+ * waiting to be approved and waiting to be sent.
+ *
+ * The parent is resolved per row rather than joined, because the mapping lives
+ * in the portal's `app` schema and this client addresses `public` only - the
+ * same constraint that shaped task 042's reads. One extra call per row, on a
+ * list an admin reads by hand; if that ever matters, the answer is a view in
+ * `public`, not a copy of the mapping here.
+ */
+export async function awaitingApproval(
+  db: SupabaseClient,
+  kBusiness: string,
+  signoff: SignoffConfig,
+  limit = 200,
+): Promise<AwaitingLesson[]> {
+  const rows = await db.selectAll<ApprovalRow>(
+    'lesson_signoff',
+    `k_business=eq.${kBusiness}&status=eq.pending&approved_at=is.null` +
+      `&select=${RELEASE_COLUMNS},approved_at&order=dt_start_utc.asc&limit=${String(limit)}`,
+  );
+
+  const out: AwaitingLesson[] = [];
+  for (const row of rows) {
+    const mapping = row.uid === null ? null : await parentMapping(db, row.uid);
+    const recipient = chooseRecipient(mapping);
+    const fields = fieldsOf(row);
+    out.push({
+      id: row.id,
+      k_visit: row.k_visit,
+      lesson_date: formatLessonDate(row.dtl_start_local),
+      lesson_time: formatLessonTime(row.dtl_start_local),
+      student_name: row.student_name,
+      teacher_name: row.teacher_name,
+      course_code: row.course_code,
+      fi_title: row.fi_title,
+      parent_name:
+        mapping?.parent_uid === null || mapping?.parent_uid === undefined
+          ? null
+          : await personName(db, `uid=eq.${mapping.parent_uid}`),
+      // The address the send would use, not the one stored on the mapping: they
+      // differ when the parent has a person row, and the admin must be shown
+      // what will actually be emailed.
+      parent_email: 'email' in recipient ? recipient.email : null,
+      relationship_type: mapping?.relationship_type ?? null,
+      // Null rather than a broken link when a snapshotted field is missing. The
+      // row still appears, because a lesson the admin cannot release is still
+      // something they need to see.
+      url: fields === null ? null : buildPrefillUrl(signoff, fields),
+      approved_at: row.approved_at,
+    });
+  }
+  return out;
 }
