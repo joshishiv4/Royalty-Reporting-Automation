@@ -1830,3 +1830,23 @@ Three things the studio hit within minutes of using the list:
   dropdown alone, so saving a spouse left "this student’s lessons will be
   held" under a green "Tara Deegan saved as Spouse" — two messages about one
   save, contradicting each other.
+
+### Blocker: `no-parent` is not in the `lesson_signoff` check constraint (3 Dec 2026)
+
+Found while grounding task 044. `chooseRecipient` returns `{ skip: 'no-parent' }`
+and `processLessonSignoff` writes it straight into `skip_reason`
+(`src/sync/lesson-signoff.ts:630`), but `lesson_signoff_skip_reason_check` is
+defined once in `0070` as `check (skip_reason in ('no-fi', 'multiple-fi',
+'missing-detail'))` and **no later migration alters it**.
+
+So the first lesson processed for a student with no parent mapping fails the
+upsert on a check violation (23514) — and that is 215 of 216 SDC students
+today. It is not a held lesson, it is a failed write: the row does not land at
+all, so the lesson is neither sent nor recorded as skipped, and the hourly pass
+retries it forever.
+
+Not yet seen in the wild because the sign-off job has not run at full tilt
+since 042 landed. Needs a one-line migration replacing the constraint, and a
+test that the TypeScript `SkipReason` union and the database check cannot
+drift again — they are two copies of one list, which is the failure mode
+`app.signoff_can_sign()` exists to avoid elsewhere.
