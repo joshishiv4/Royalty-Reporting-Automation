@@ -454,6 +454,12 @@ grant  execute on function public.signoff_admin_roster(int, int, text, text) to 
 -- for this child?" - and that answer is every relationship, in a stable order
 -- with the recipient first.
 --
+-- THE ORDER HERE IS SUPERSEDED BY 0084. Putting the recipient first made the
+-- list reorder under the "Make recipient" button - the one action performed
+-- while reading it - so the row under the pointer became a different person at
+-- the moment of the click, with Remove sitting in the same column. 0084 orders
+-- by when each relationship was recorded, which no button on the page changes.
+--
 -- RETURNS NO ROWS for a non-admin rather than raising: 0076's rule, so the
 -- panel renders empty for someone who simply is not an admin.
 -- -----------------------------------------------------------------------------
@@ -493,9 +499,11 @@ as $$
 $$;
 
 comment on function public.signoff_student_relations(text) is
-  'Every relationship recorded for one student, recipient first. The panel''s '
-  'list (0083). Admin-gated by app.current_is_admin(), and returns no rows '
-  'rather than raising for a non-admin.';
+  'Every relationship recorded for one student, recipient first. SUPERSEDED BY '
+  '0084, which orders by when each was recorded instead - the recipient sorting '
+  'to the top made the list rearrange itself under the button that moves it. '
+  'The panel''s list (0083). Admin-gated by app.current_is_admin(), and returns '
+  'no rows rather than raising for a non-admin.';
 
 revoke execute on function public.signoff_student_relations(text) from public, anon;
 grant  execute on function public.signoff_student_relations(text) to authenticated, service_role;
