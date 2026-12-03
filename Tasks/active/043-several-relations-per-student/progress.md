@@ -29,7 +29,7 @@
 ## Last step
 *One line summary of where work paused. Updated whenever a session ends.*
 
-Both halves written and committed. **0083 has never run against a database**, so nothing here is proven end to end — applying it to dev is the next step, and the acceptance criteria cannot be ticked until then.
+0083 is applied to dev and the page is in real use. Three corrections from first use are in (Close button, no badges, no stale warning). Still unobserved: a sign-off email actually reaching the flagged recipient.
 
 ## Blockers
 *Anything preventing progress. Empty when there are none.*
@@ -56,3 +56,9 @@ a decision is made, or a blocker is encountered. Newest entries at the bottom.*
 - Dropped `recipientOf()` from the foundation commit — the server flattens the recipient onto the roster row and flags it in the list, so nothing called it. A tested export that nothing calls is still dead code.
 - Portal: 92 tests, four mutations red, typecheck and build clean. Sync: 1174 tests, lint and typecheck clean.
 - **Not done:** 0083 unapplied, so no acceptance criterion is verified against real data; there is no DOM test harness in the portal, so the markup itself is untested.
+
+### 2026-12-03 (later)
+- 0083 applied to dev along with 0076 (re-run), 0080, 0081 and 0082. The guards run on apply, so the key move, the one-recipient index, the can-sign check and the `anon` revokes are proven rather than argued.
+- Observed on `/admin`: a student holding two relationships, the roster row showing the recipient with `+1`, the panel listing both.
+- Corrections from first real use: Close beside Save link (reversing the "Done" removal — the name was the problem, not the position), both badges removed, and the stale warning fixed. It is computed from the dropdown alone, so saving a spouse left "lessons will be held" under a green "saved as Spouse".
+- **Still not observed:** a lesson sign-off emailing the flagged recipient. `signoff_parent_recipient()` keeps its shape and the sync was untouched, but that is an argument rather than a measurement.

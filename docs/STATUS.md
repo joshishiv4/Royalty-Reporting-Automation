@@ -1803,7 +1803,30 @@ The portal lists every relationship in the panel with Remove on each row, and
 the roster row shows **the recipient** plus `+N`. `signoff_parent_recipient()`
 keeps its exact shape, asserted by a guard, so the sync is untouched.
 
-**Blocked on applying it.** `0083` has never run against a database, and the
-four migrations before it (`0076` re-run, `0080`, `0081`, `0082`) are also
-unapplied. Until they land, nothing in task 043 is verified end to end — the
-guards inside `0083` are themselves unproven, since they only run on apply.
+**Applied to dev, 3 Dec 2026**, along with the four before it (`0076` re-run,
+`0080`, `0081`, `0082`). The guards inside `0083` run on apply, so the primary
+key moving, the one-recipient index, the can-sign check and the `anon` revokes
+are all now proven rather than asserted on paper.
+
+Observed working on `/admin`: a student holding two relationships, the roster
+row showing the recipient with `+1`, and the panel listing both. What has
+**not** been watched end to end is a lesson sign-off actually emailing the
+flagged recipient — `signoff_parent_recipient()` keeps its shape and the sync
+was not touched, but that is an argument, not an observation.
+
+### Panel corrections from first real use (3 Dec 2026)
+
+Three things the studio hit within minutes of using the list:
+
+- **A Close button beside Save link**, reversing the removal of the old
+  "Done". The name was the problem, not the position — Done read as "save
+  and finish" beside a Save button. With several people listed the panel is
+  tall enough to push the row’s own Close off the screen.
+- **The badges are gone.** "cannot sign" repeated the relationship already
+  printed beside the name. The recipient is still named, as quiet text in the
+  row rather than a pill — without it, the row that receives and a row that
+  cannot sign look identical, both showing nothing but Remove.
+- **The warning no longer outlives its save.** It is computed from the
+  dropdown alone, so saving a spouse left "this student’s lessons will be
+  held" under a green "Tara Deegan saved as Spouse" — two messages about one
+  save, contradicting each other.
