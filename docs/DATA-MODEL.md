@@ -1347,9 +1347,46 @@ the FI on the day: WL keeps no history, and a student who changes FI mid-month
 must keep the old one on the lessons already sent.
 
 **Skipped is not final.** A `skipped` row (`no-fi`, `multiple-fi`,
-`missing-detail`) is offered again every run, so when staff tag the FI in WL the
+`missing-detail`, `no-parent`) is offered again every run, so when staff tag the FI in WL the
 lesson goes out without anyone touching this database. A `pending` row is a send
 that failed; it is retried too.
+
+**`approved_at` / `approved_by`: the approval is a column, not a status value**
+(0086, task 044). While `SIGNOFF_REQUIRE_APPROVAL` is on, nothing is emailed to a
+parent until an admin releases it, and a lesson waiting for them is
+`status = 'pending' and approved_at is null`.
+
+The obvious design is `status = 'awaiting-approval'`, and it was the first one
+written down. It is wrong here. `pending` ALREADY MEANS "row written, email not
+sent" — a lesson waiting for an admin is a pending lesson nobody has approved, so
+the pair of columns says it without a new value. What that buys is the thing the
+gate was promised to be: **a testing phase that ends by changing a setting.** With
+a status value, turning the gate off would need a second migration to walk every
+held row back to `pending`, because the old code would not recognise the state its
+own rows were in. The "Awaiting approval" the month-end report shows is therefore a
+**derived label**, computed from these two columns, never stored.
+
+Because it is derived, **the flag has to travel with the rows.** `isAwaitingApproval`
+and `statusOf` both take `requireApproval` as a parameter and neither reads it from
+the row, because the row cannot answer it: with the gate OFF, `pending and
+approved_at is null` is a send that failed and is retried hourly. Labelling those
+"awaiting approval" would send the studio to press a button on a queue that is
+holding nothing. One consequence worth knowing: `lesson_signoff_report.unsigned_count`
+is the figure the email showed, so while the gate is on it EXCLUDES held lessons —
+the month's history does not record a missing signature nobody was asked for. The
+backlog is not stored anywhere; it is countable from `lesson_signoff` at any time.
+
+**The link is still not stored**, for the same reason it was not stored for the
+reminder ladder: it is rebuilt from `id` and the snapshotted fields by the one
+builder in `lesson-signoff.ts`. A stored link is a second copy of a thing that is
+already derivable, and the copy is what drifts — the admin approving one link while
+another is emailed is precisely the failure a review gate must not have.
+
+**`approved_by` has no foreign key.** It holds `auth.uid()`, and a reference to
+`auth.users` was considered and rejected: who released a child's form going out is
+a record that must outlive the approver's account. A plain reference would block
+that account's removal, and `on delete set null` would quietly erase the answer the
+column exists to keep.
 
 **`id` is the form's hidden `lessonId`.** The form has no time on it, so two
 lessons on one day with the same student, teacher, class and FI produce identical
@@ -1985,3 +2022,117 @@ returning nothing passes "cannot see another user's data" for the wrong reason.
 
 Both can fail, and `portal_auth_isolation.sql` names the exact policy to drop to
 watch it go red.
+
+## `student_parent` — who signs, and why it is a uid (task 042, 0075)
+
+The sign-off form goes to the student's parent. WellnessLiving cannot tell us who
+that is: there is **no relationships API** (WL Support, Nov 2026), so an admin
+records it in the portal.
+
+**It stores a `uid`, not an email address.** Measured 2 Dec 2026: a parent shown
+in WL's Relationships section is themself a WL client with their own profile and
+email — student `32277096` → parent `57584618`, both already in `person`
+with an address. Pointing at the parent's row means the address is read live from
+`person.email`, which every clients sync refreshes. The obvious alternative, a
+`parent_email` column filled by the admin, was rejected for the reason
+`raw_link` exists: it is a second copy of a value WL owns, and it goes stale
+silently — the failure shows up as a form nobody receives, weeks later.
+`parent_email` survives only as the fallback for a parent with **no** WL
+profile, which is a relationship WL itself cannot display. A check constraint
+makes exactly one of the two set: neither is an unmapped student pretending to be
+mapped, and both is two addresses with no rule for choosing.
+
+**Several relationships per student, exactly one of them receiving** (0083).
+Until 0083 the primary key was `uid` — one row per student — so that a studio
+with two parents on file had to choose which one signs rather than letting the
+code guess, the same judgment `chooseFi` makes for a student in two FI groups.
+
+That reasoning was right about **the recipient** and wrong about **the record**.
+Because only one row could exist, recording the father *deleted* the mother: the
+portal's "Link parent" silently replaced a relationship the studio wanted to
+keep. The studio asked for both (2 Dec 2026), and WL's own Relationships section
+shows several, so the portal should mirror it.
+
+0083 separates the two facts one key was carrying at once — *who is related*,
+which may be several, and *who receives the form*, which is exactly one. The
+guarantee is not weakened but moved, and strengthened on the way: a partial
+unique index on `(uid) where is_recipient` says "at most one row may receive",
+and a check constraint says "and only a row `app.signoff_can_sign()` accepts may
+be that row". A primary key could say neither.
+
+The recipient is a **default, not a mechanism**: a relationship that may sign
+takes the flag when the student has none, and nothing ever moves a flag already
+held. Removing the recipient leaves the student `held` — no silent promotion of
+whoever remains, because a sign-off address is not a thing to infer.
+
+**It lives in `app`, not `public`.** It is portal-authored, admin-managed and
+protected by portal RLS — the population 0047 moved out of `public`. The sync
+reads it through `public.signoff_parent_recipient()` rather than directly,
+because its client addresses `public` only; exposing one function was cheaper
+than teaching the shared client about schemas for a single table.
+
+**The eligible set lives in the database** — `app.signoff_can_sign()`, Parent
+and Guardian only — because **two repositories** need the same answer: the sync
+to decide whether to send, the portal to warn the admin before they save. A rule
+copied into both is a rule that will disagree with itself. `child`,
+`dependent` and `care_receiver` describe someone who depends on the student and
+are refused in SQL *and* in `chooseRecipient`; duplication is the point there,
+because that is the one mistake with a victim.
+
+**`is_admin` is a capability, not a third role.**
+`identity_one_role_check` (0039) makes student and teacher exclusive, and the
+studio admin is normally also a teacher — a third exclusive role would force them
+to choose. 0040's projection upserts only
+`(uid, k_staff, k_business, ghl_contact_id, synced_at)`, checked before adding
+the column, so a sync pass cannot reset it.
+
+Isolation is proven by `supabase/checks/student_parent_isolation.sql`: a
+student, a teacher and an anonymous session each read **zero** rows while an
+admin reads them all. It creates the rows it asserts on, for the reason
+`portal_auth_isolation.sql` gives — zero rows out of an empty table proves
+nothing.
+
+## An administrator who is not in WellnessLiving (0077)
+
+`is_admin` (0075) is a capability on an identity, and every identity in this
+database is made by 0040's projection from a `person` row. So an administrator
+had to exist in WellnessLiving first. The studio’s answer, 2 Dec 2026: that is
+not compulsory for the person who administers the studio — a bookkeeper or an
+office manager need not be a client or a member of staff.
+
+**The schema already allowed it; nothing could reach it.** 0039 made
+`identity.uid` nullable deliberately and indexed it *partially*, so that "many
+portal-native rows can coexist with no uid". No code path has ever created one,
+and one could not have signed in: `identity_for_email()` matched an address
+against `student.email` or `teacher.email`, and an identity with neither role
+carries an address nowhere at all.
+
+**Why the address sits on `identity` and not on a new `app.admin` table.** A
+role table is how student and teacher work, and it suits them: each carries a
+name, contact details, and rows that hang off it. An admin carries one fact — an
+address to sign in with. 0075 already settled that admin is a capability rather
+than a role, and a table would re-open that, leaving `identity_one_role_check`
+a third thing to be exclusive with.
+
+**`admin_name` is not decoration.** `student_parent.mapped_by` points at an
+identity and the portal shows who recorded a mapping. A student or teacher
+identity has a name on its role row; an identity with neither has one nowhere,
+so the audit trail would read "recorded by nothing" for precisely the people
+this migration creates. Nullable, with the address as the fallback — refusing
+the insert over a display name would be worse.
+
+**Two constraints, both for failures that are otherwise silent.** `admin_email`
+may only sit on a row where `is_admin`, because elsewhere it does exactly one
+thing — let that address sign in as that person — and would read like a note
+while behaving like a credential. And it is unique, case- and space-folded,
+because `identity_for_email()` answers NULL when *several* rows match while the
+sign-in form answers 202 either way: a duplicated address does not fail loudly,
+it stops **both** people signing in and tells neither of them. Refusing the
+second write is the only moment anyone finds out.
+
+**The rejected workaround, recorded because it works.** A WL-less admin can be
+given an `app.teacher` row with a NULL uid today, by hand, and it signs in. It
+is also a lie in the data: 0039 states that "a teacher is a person WL marks with
+the staff profile type", the bookkeeper would land on `/teacher` with an empty
+roster, and they would be counted wherever teachers are counted. A lie in the
+data is the hardest kind to find later.

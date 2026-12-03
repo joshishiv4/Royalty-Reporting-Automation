@@ -4,11 +4,13 @@ import type { SupabaseClient } from '../supabase/client.js';
 import { missingSignoffCheckSettings } from './lesson-signoff-check.js';
 import {
   buildPrefillUrl,
+  chooseRecipient,
   formatLessonDate,
   formatLessonTime,
   localDate,
   missingSignoffSettings,
   noLongerAttended,
+  parentMapping,
   signoffEmail,
   type SignoffFields,
 } from './lesson-signoff.js';
@@ -180,6 +182,7 @@ export function monthLabel(key: string): string {
 export interface ReminderRow {
   readonly id: string;
   readonly k_visit: string;
+  readonly uid: string | null;
   readonly status: 'pending' | 'sent' | 'skipped' | 'signed';
   readonly sent_at: string | null;
   readonly reminder_count: number;
@@ -191,7 +194,7 @@ export interface ReminderRow {
 }
 
 const REMINDER_COLUMNS =
-  'id,k_visit,status,sent_at,reminder_count,dtl_start_local,student_name,teacher_name,course_code,fi_title';
+  'id,k_visit,uid,status,sent_at,reminder_count,dtl_start_local,student_name,teacher_name,course_code,fi_title';
 
 type DueRow = { id: string; sent_at: string; dtl_start_local: string; reminder_count: number };
 
@@ -219,6 +222,12 @@ export type ReminderResult =
   /** WL no longer marks the lesson attended: no reminder, and the count is kept. */
   | { readonly kind: 'not-attended' }
   | { readonly kind: 'wait-for-check' }
+  /**
+   * Nobody the form may be sent to: unmapped, or a relationship that cannot
+   * sign. No reminder, and the count is KEPT - mapping the parent in the portal
+   * resumes the ladder where it stopped rather than restarting it.
+   */
+  | { readonly kind: 'no-parent' }
   | { readonly kind: 'send-failed'; readonly detail: string };
 
 /** The form fields of a sent lesson, or null if any is missing. */
@@ -283,6 +292,14 @@ export async function processReminder(
 
   const fields = fieldsOf(row);
   if (fields === null) return { kind: 'not-needed' };
+
+  // Re-resolved on EVERY reminder rather than trusted from the original send.
+  // A mapping can be corrected after the first email went out - that is exactly
+  // what an admin does on noticing a form went to the wrong household - and the
+  // reminder must follow the correction, not repeat the mistake three more times.
+  const recipient = chooseRecipient(row.uid === null ? null : await parentMapping(db, row.uid));
+  if ('skip' in recipient) return { kind: 'no-parent' };
+
   const first = signoffEmail({
     ...fields,
     lessonTime: formatLessonTime(row.dtl_start_local) ?? '',
@@ -290,7 +307,7 @@ export async function processReminder(
     url: buildPrefillUrl(signoff, fields),
   });
   const result = await smtp.send({
-    to: signoff.to ?? '',
+    to: recipient.email,
     subject: `Reminder ${String(due)} of ${String(total)}: ${first.subject}`,
     text: `REMINDER - this lesson is still waiting for a signature.\n\n${first.text}`,
   });
@@ -313,10 +330,17 @@ export const SKIP_TEXT: Readonly<Record<string, string>> = {
   'no-fi': 'no FI group in WellnessLiving',
   'multiple-fi': 'two FI groups in WellnessLiving',
   'missing-detail': 'student or teacher name missing',
+  'no-parent': 'no parent mapped in the portal - map one to release this lesson',
 };
 
 export interface ReportLesson extends ReminderRow {
   readonly skip_reason: string | null;
+  /**
+   * When an admin released this lesson (task 044). NULL on a pending row, WITH
+   * the gate on, is what "awaiting approval" is - there is no status value for
+   * it, deliberately (0086), so the report derives the label from this pair.
+   */
+  readonly approved_at: string | null;
   readonly signed_at: string | null;
   readonly drive_file_id: string | null;
   readonly drive_folder_id: string | null;
@@ -328,9 +352,35 @@ export interface ReportLesson extends ReminderRow {
   readonly no_longer_attended?: boolean;
 }
 
-/** An unsigned lesson still waiting for its signature - not one WL has since un-attended. */
-const isUnsigned = (l: ReportLesson): boolean =>
-  (l.status === 'pending' || l.status === 'sent') && l.no_longer_attended !== true;
+/**
+ * Waiting for an admin to release it (task 044): pending, nobody has approved
+ * it, and the gate is on.
+ *
+ * `requireApproval` IS NOT OPTIONAL AND CANNOT BE DERIVED FROM THE ROW. With the
+ * gate OFF, a pending row with no approval is what it has always been - a send
+ * that failed and is retried every hour. Reading those as "awaiting approval"
+ * would tell the studio to go and press a button on a screen that is not holding
+ * anything, which is worse than not reporting the status at all.
+ */
+export const isAwaitingApproval = (l: ReportLesson, requireApproval: boolean): boolean =>
+  requireApproval &&
+  l.status === 'pending' &&
+  l.approved_at === null &&
+  l.no_longer_attended !== true;
+
+/**
+ * An unsigned lesson still waiting for its signature - not one WL has since
+ * un-attended, and not one still waiting for an admin.
+ *
+ * THE SECOND EXCLUSION IS WHY THIS TAKES THE FLAG. A lesson held behind the gate
+ * has not been emailed to anybody, so counting it as "still unsigned" puts it
+ * under a heading that asks the studio to chase a parent who has never been
+ * written to. It also double-counts it against its own new line.
+ */
+const isUnsigned = (l: ReportLesson, requireApproval: boolean): boolean =>
+  (l.status === 'pending' || l.status === 'sent') &&
+  l.no_longer_attended !== true &&
+  !isAwaitingApproval(l, requireApproval);
 
 /** Sent or signed, and WL no longer says attended. */
 const isNoLongerAttended = (l: ReportLesson): boolean => l.no_longer_attended === true;
@@ -357,7 +407,7 @@ export async function readMonth(
     'lesson_signoff',
     `k_business=eq.${kBusiness}` +
       `&dtl_start_local=gte.${month}T00:00:00&dtl_start_local=lt.${next}T00:00:00` +
-      `&select=${REMINDER_COLUMNS},skip_reason,signed_at,drive_file_id,drive_folder_id` +
+      `&select=${REMINDER_COLUMNS},skip_reason,approved_at,signed_at,drive_file_id,drive_folder_id` +
       `&order=dtl_start_local.asc,id.asc`,
   );
   // Only a form that went out can be at odds with WL's attendance.
@@ -382,13 +432,16 @@ export async function readMonth(
  * the report sheet, which holds the detail and stays current every hour.
  */
 export function monthReportLinkEmail(
+  signoff: Pick<SignoffConfig, 'requireApproval'>,
   month: string,
   lessons: readonly ReportLesson[],
   unmatched: readonly UnmatchedSubmission[],
   link: string,
-): { subject: string; text: string; unsigned: number; skipped: number } {
+): { subject: string; text: string; unsigned: number; skipped: number; awaiting: number } {
   const label = monthLabel(month);
-  const unsigned = lessons.filter(isUnsigned).length;
+  const gate = signoff.requireApproval;
+  const unsigned = lessons.filter((l) => isUnsigned(l, gate)).length;
+  const awaiting = lessons.filter((l) => isAwaitingApproval(l, gate)).length;
   const skipped = lessons.filter((l) => l.status === 'skipped').length;
   const signed = lessons.filter((l) => l.status === 'signed').length;
   const notAttended = lessons.filter(isNoLongerAttended).length;
@@ -397,6 +450,12 @@ export function monthReportLinkEmail(
     '',
     `Signed: ${String(signed)}`,
     `Still unsigned: ${String(unsigned)}`,
+    // ALWAYS SHOWN WHILE THE GATE IS ON, even at zero. Approval on every lesson
+    // means a backlog is otherwise ABSENT from this email rather than visibly
+    // piling up - and "0 awaiting" is the sentence that tells the studio the
+    // queue is clear, which is the thing they would otherwise have to go and
+    // check.
+    ...(gate ? [`Awaiting your approval - nothing sent yet: ${String(awaiting)}`] : []),
     `Not sent - fix in WellnessLiving: ${String(skipped)}`,
     ...(notAttended > 0
       ? [`Form sent, but no longer attended in WellnessLiving - check: ${String(notAttended)}`]
@@ -412,28 +471,49 @@ export function monthReportLinkEmail(
     'Sent automatically by the lesson sign-off sync.',
   ].join('\n');
   return {
-    subject: `Unsigned lessons - ${label}: ${String(unsigned)} unsigned, ${String(skipped)} not sent`,
+    // The subject names the approval backlog FIRST when there is one: it is the
+    // only figure in this email that somebody has to act on today, and the
+    // subject line is the part that gets read on a phone.
+    subject:
+      awaiting > 0
+        ? `Lesson sign-offs - ${label}: ${String(awaiting)} awaiting approval, ${String(unsigned)} unsigned`
+        : `Unsigned lessons - ${label}: ${String(unsigned)} unsigned, ${String(skipped)} not sent`,
     text,
     unsigned,
     skipped,
+    awaiting,
   };
 }
 
 /** The unsigned-list email for one month - the full list, used when there is no sheet link. Pure. */
 export function monthReportEmail(
-  signoff: Pick<SignoffConfig, 'formHost' | 'formId'>,
+  signoff: Pick<SignoffConfig, 'formHost' | 'formId' | 'requireApproval'>,
   month: string,
   lessons: readonly ReportLesson[],
   unmatched: readonly UnmatchedSubmission[],
-): { subject: string; text: string; unsigned: number; skipped: number } {
+): { subject: string; text: string; unsigned: number; skipped: number; awaiting: number } {
   const label = monthLabel(month);
   const when = (r: ReminderRow): string =>
     `${formatLessonDate(r.dtl_start_local) ?? r.dtl_start_local}, ${formatLessonTime(r.dtl_start_local) ?? ''}`;
-  const unsigned = lessons.filter(isUnsigned);
+  const gate = signoff.requireApproval;
+  const unsigned = lessons.filter((l) => isUnsigned(l, gate));
+  const awaiting = lessons.filter((l) => isAwaitingApproval(l, gate));
   const skipped = lessons.filter((l) => l.status === 'skipped');
   const notAttended = lessons.filter(isNoLongerAttended);
 
   const lines = [`Lesson sign-offs for ${label}. Every lesson must be signed by month end.`, ''];
+  // FIRST, when the gate is on: nothing on this list has been emailed to anybody
+  // yet, so it is the only section the studio can unblock today.
+  if (gate) {
+    lines.push(`Awaiting your approval - nothing sent yet (${String(awaiting.length)}):`);
+    if (awaiting.length === 0) lines.push('- none');
+    for (const l of awaiting) {
+      lines.push(
+        `- ${when(l)} - ${l.student_name ?? '?'} - ${l.teacher_name ?? '?'} - ${l.fi_title ?? '?'}`,
+      );
+    }
+    lines.push('', 'Release them in the portal: Admin \u2192 Approvals.', '');
+  }
   lines.push(`Still unsigned (${String(unsigned.length)}):`);
   if (unsigned.length === 0) lines.push('- none');
   for (const l of unsigned) {
@@ -471,10 +551,14 @@ export function monthReportEmail(
   }
   lines.push('', 'Sent automatically by the lesson sign-off sync.');
   return {
-    subject: `Unsigned lessons - ${label}: ${String(unsigned.length)} unsigned, ${String(skipped.length)} not sent`,
+    subject:
+      awaiting.length > 0
+        ? `Lesson sign-offs - ${label}: ${String(awaiting.length)} awaiting approval, ${String(unsigned.length)} unsigned`
+        : `Unsigned lessons - ${label}: ${String(unsigned.length)} unsigned, ${String(skipped.length)} not sent`,
     text: lines.join('\n'),
     unsigned: unsigned.length,
     skipped: skipped.length,
+    awaiting: awaiting.length,
   };
 }
 
@@ -509,7 +593,7 @@ export async function sendDueMonthReports(
     const mail =
       link === null
         ? monthReportEmail(signoff, month, lessons, unmatched)
-        : monthReportLinkEmail(month, lessons, unmatched, link);
+        : monthReportLinkEmail(signoff, month, lessons, unmatched, link);
     const result = await smtp.send({
       to: signoff.to ?? '',
       subject: mail.subject,

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { SignoffConfig } from '../src/config/schema.js';
 import type { MailEnvelope, SmtpClient } from '../src/notify/smtp.js';
+import type { ReportLesson } from '../src/sync/lesson-signoff-remind.js';
 import {
+  isAwaitingApproval,
   missingSignoffRemindSettings,
+  monthReportEmail,
   monthReportLinkEmail,
   processReminder,
   readMonth,
@@ -11,6 +14,7 @@ import {
   reportMonthsDue,
   sendDueMonthReports,
   sheetMonths,
+  SKIP_TEXT,
   wallClockMs,
 } from '../src/sync/lesson-signoff-remind.js';
 import { noLongerAttended } from '../src/sync/lesson-signoff.js';
@@ -28,6 +32,13 @@ const SIGNOFF: SignoffConfig = {
   apiHost: 'api.example.test',
   apiKey: 'test-jotform-key',
   timeZone: TZ,
+  // THE FLAG OFF IS TASK 042's BEHAVIOUR, and every assertion in this file was
+  // written against it. Setting it false here rather than reaching for a new
+  // fixture is deliberate: the whole existing suite then stands as the proof
+  // that turning the gate off restores what 042 did, which is one of task
+  // 044's acceptance criteria. The gate ON is covered in
+  // lesson-signoff-approval.test.ts.
+  requireApproval: false,
   drive: {
     oauthHost: null,
     apiHost: null,
@@ -49,6 +60,7 @@ function sentLesson(over: Partial<Row> = {}): Row {
     id: ID,
     k_business: K_BUSINESS,
     k_visit: '700000001',
+    uid: 'stu',
     status: 'sent',
     // 10:00 in New York (EST, UTC-5, in November).
     sent_at: '2026-11-01T15:00:00+00:00',
@@ -139,8 +151,9 @@ describe('processReminder', () => {
 
     expect(r).toEqual({ kind: 'sent', step: 1 });
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.to).toBe('admin@example.test');
-    expect(sent[0]?.subject).toMatch(/^Reminder 1 of 3: Lesson sign-off: Test Student/);
+    // A reminder follows the form: to the parent, never to SIGNOFF_TO (task 042).
+    expect(sent[0]?.to).toBe('parent@example.test');
+    expect(sent[0]?.subject).toMatch(/^Reminder 1 of 3: Please confirm Test Student's lesson/);
     expect(sent[0]?.text).toContain(`&lessonId=${ID}`);
     const update = f.writes.find((w) => w.op === 'update');
     expect(update?.query).toBe(`id=eq.${ID}&status=eq.sent&reminder_count=eq.0`);
@@ -425,8 +438,258 @@ describe('a lesson WellnessLiving no longer marks attended', () => {
     expect(f.tables.lesson_signoff_report?.[0]).toMatchObject({ unsigned_count: 1 });
 
     // The short email (with the sheet link) counts them too.
-    const short = monthReportLinkEmail('2026-11-01', lessons, [], 'https://sheet.example.test');
+    const short = monthReportLinkEmail(
+      SIGNOFF,
+      '2026-11-01',
+      lessons,
+      [],
+      'https://sheet.example.test',
+    );
     expect(short.unsigned).toBe(1);
     expect(short.text).toContain('Form sent, but no longer attended in WellnessLiving - check: 2');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 042 - a reminder chases the parent, and stops when there is nobody to chase
+// ---------------------------------------------------------------------------
+
+describe('a lesson with no parent to remind', () => {
+  const at = (iso: string) => Date.parse(iso);
+
+  const withMapping = (rows: Row[]) =>
+    fakePostgrest({
+      lesson_signoff: [sentLesson()],
+      jotform_submission: [],
+      person: [{ uid: 'par', email: 'parent@example.test' }],
+      student_parent: rows,
+    });
+
+  it('sends nothing when the parent mapping has been removed', async () => {
+    const f = withMapping([]);
+    const { smtp, sent } = fakeSmtp();
+
+    const r = await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(r).toEqual({ kind: 'no-parent' });
+    expect(sent).toHaveLength(0);
+  });
+
+  // The count is KEPT, exactly as it is for a lesson WL no longer marks
+  // attended. Zeroing it would restart the ladder when the mapping comes back
+  // and send reminder 1 of 3 for a lesson already chased twice.
+  it('keeps the reminder count, so the ladder resumes rather than restarts', async () => {
+    const f = withMapping([]);
+    const { smtp } = fakeSmtp();
+
+    await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(f.tables.lesson_signoff?.[0]).toMatchObject({ reminder_count: 0 });
+    expect(f.writes.filter((w) => w.op === 'update')).toHaveLength(0);
+  });
+
+  it('reminds as usual once a parent is mapped', async () => {
+    const f = withMapping([{ uid: 'stu', parent_uid: 'par', relationship_type: 'parent' }]);
+    const { smtp, sent } = fakeSmtp();
+
+    const r = await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(r).toEqual({ kind: 'sent', step: 1 });
+    expect(sent[0]?.to).toBe('parent@example.test');
+  });
+
+  // A mapping corrected after the first email must take effect on the NEXT
+  // reminder - the address is re-read every time rather than remembered from
+  // the send, which is what makes a wrong mapping fixable.
+  it('follows a corrected mapping rather than repeating the first address', async () => {
+    const f = withMapping([{ uid: 'stu', parent_uid: 'par2', relationship_type: 'guardian' }]);
+    f.tables.person?.push({ uid: 'par2', email: 'corrected@example.test' });
+    const { smtp, sent } = fakeSmtp();
+
+    await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(sent[0]?.to).toBe('corrected@example.test');
+  });
+
+  it('stops chasing when the mapping is changed to someone who may not sign', async () => {
+    const f = withMapping([{ uid: 'stu', parent_uid: 'par', relationship_type: 'child' }]);
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await processReminder(f.db, smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'))).toEqual({
+      kind: 'no-parent',
+    });
+    expect(sent).toHaveLength(0);
+  });
+
+  it('explains the hold in the month-end report', () => {
+    expect(SKIP_TEXT['no-parent']).toContain('no parent mapped');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 044, subtask 184 - a backlog behind the gate must be VISIBLE in the
+// month-end report, not merely absent from it. The acceptance criterion:
+// "awaiting lessons are countable in the month-end report ... so a backlog
+// cannot build up unseen."
+// ---------------------------------------------------------------------------
+
+/** The gate ON. Everything else is SIGNOFF, which is the gate off (task 042). */
+const GATED: SignoffConfig = { ...SIGNOFF, requireApproval: true };
+
+function reportLesson(over: Partial<ReportLesson> = {}): ReportLesson {
+  return {
+    id: ID,
+    k_visit: '700000001',
+    uid: 'stu',
+    status: 'pending',
+    sent_at: null,
+    reminder_count: 0,
+    dtl_start_local: '2026-11-24T17:30:00',
+    student_name: 'Held Student',
+    teacher_name: 'Test Teacher',
+    course_code: 'MUSIC FOR EVERYONE - 60 MINUTES',
+    fi_title: 'ISS',
+    skip_reason: null,
+    approved_at: null,
+    signed_at: null,
+    drive_file_id: null,
+    drive_folder_id: null,
+    ...over,
+  };
+}
+
+describe('isAwaitingApproval - what "held" means, and what it does not', () => {
+  it('is a pending, unapproved lesson, and only while the gate is on', () => {
+    const held = reportLesson();
+    expect(isAwaitingApproval(held, true)).toBe(true);
+    // THE FLAG IS NOT DERIVABLE FROM THE ROW. With approval off this very row
+    // is a send that failed and is retried hourly - calling it "awaiting
+    // approval" would send the studio to press a button on a screen that is
+    // holding nothing.
+    expect(isAwaitingApproval(held, false)).toBe(false);
+  });
+
+  it('stops being held the moment it is approved, and is never held once WL un-attends it', () => {
+    expect(
+      isAwaitingApproval(reportLesson({ approved_at: '2026-11-25T12:00:00+00:00' }), true),
+    ).toBe(false);
+    expect(isAwaitingApproval(reportLesson({ no_longer_attended: true }), true)).toBe(false);
+    // A sent or signed lesson was released long ago.
+    expect(isAwaitingApproval(reportLesson({ status: 'sent' }), true)).toBe(false);
+    expect(isAwaitingApproval(reportLesson({ status: 'signed' }), true)).toBe(false);
+  });
+});
+
+describe('the month-end report with the gate on', () => {
+  const lessons = (): ReportLesson[] => [
+    reportLesson({ id: 'held-1' }),
+    reportLesson({ id: 'held-2', k_visit: '2', dtl_start_local: '2026-11-25T10:00:00' }),
+    reportLesson({
+      id: 'released',
+      k_visit: '3',
+      status: 'sent',
+      sent_at: '2026-11-25T15:00:00+00:00',
+      student_name: 'Released Student',
+    }),
+    reportLesson({
+      id: 'done',
+      k_visit: '4',
+      status: 'signed',
+      signed_at: '2026-11-26T14:00:00+00:00',
+    }),
+  ];
+
+  it('counts held lessons on their own line and NOT as still unsigned', () => {
+    const mail = monthReportLinkEmail(GATED, '2026-11-01', lessons(), [], 'https://sheet.test');
+    expect(mail.awaiting).toBe(2);
+    // The released, unsigned one - and only that one.
+    expect(mail.unsigned).toBe(1);
+    expect(mail.text).toContain('Awaiting your approval - nothing sent yet: 2');
+    expect(mail.text).toContain('Still unsigned: 1');
+  });
+
+  it('names the approval backlog first in the subject - it is the figure to act on today', () => {
+    const mail = monthReportLinkEmail(GATED, '2026-11-01', lessons(), [], 'https://sheet.test');
+    expect(mail.subject).toBe('Lesson sign-offs - November 2026: 2 awaiting approval, 1 unsigned');
+  });
+
+  // THE ZERO CASE IS THE POINT OF THE LINE. With approval on every lesson, a
+  // backlog is otherwise absent from the email rather than visibly piling up,
+  // so "0" is the sentence that says the queue is clear.
+  it('shows the line at zero, and then leaves the subject as it was', () => {
+    const cleared = lessons().map((l) =>
+      l.status === 'pending'
+        ? { ...l, approved_at: '2026-11-25T12:00:00+00:00', status: 'sent' as const }
+        : l,
+    );
+    const mail = monthReportLinkEmail(GATED, '2026-11-01', cleared, [], 'https://sheet.test');
+    expect(mail.awaiting).toBe(0);
+    expect(mail.text).toContain('Awaiting your approval - nothing sent yet: 0');
+    expect(mail.subject).toBe('Unsigned lessons - November 2026: 3 unsigned, 0 not sent');
+  });
+
+  // The other half of the 044 criterion: flag off = exactly task 042.
+  it('says nothing about approval with the gate off, and reads held rows as unsigned', () => {
+    const mail = monthReportLinkEmail(SIGNOFF, '2026-11-01', lessons(), [], 'https://sheet.test');
+    expect(mail.awaiting).toBe(0);
+    expect(mail.unsigned).toBe(3);
+    expect(mail.text).not.toContain('Awaiting');
+    expect(mail.text).not.toContain('approval');
+  });
+
+  it('lists the held lessons, and where to release them, in the full email', () => {
+    const mail = monthReportEmail(GATED, '2026-11-01', lessons(), []);
+    expect(mail.text).toContain('Awaiting your approval - nothing sent yet (2):');
+    expect(mail.text).toContain('Tuesday, November 24, 2026, 5:30 PM - Held Student');
+    expect(mail.text).toContain('Release them in the portal: Admin → Approvals.');
+    // And the held rows are not also under the heading that asks the studio to
+    // chase a parent who has never been written to.
+    const unsignedSection = mail.text.slice(mail.text.indexOf('Still unsigned'));
+    expect(unsignedSection).not.toContain('Held Student');
+    expect(unsignedSection).toContain('Released Student');
+  });
+
+  it('says "none" rather than leaving an empty heading when the queue is clear', () => {
+    const mail = monthReportEmail(GATED, '2026-11-01', [], []);
+    expect(mail.text).toContain('Awaiting your approval - nothing sent yet (0):');
+    expect(mail.text).toContain('- none');
+  });
+});
+
+describe('sendDueMonthReports with the gate on', () => {
+  const attendance = (k_visit: string, id_visit: string): Row => ({ k_visit, id_visit });
+
+  it('reports the backlog, and records only the released lessons as unsigned', async () => {
+    const f = fakePostgrest({
+      lesson_signoff: [
+        sentLesson({
+          id: 'held',
+          k_visit: '1',
+          status: 'pending',
+          sent_at: null,
+          approved_at: null,
+        }),
+        sentLesson({
+          id: 'out',
+          k_visit: '2',
+          dtl_start_local: '2026-11-25T09:00:00',
+          approved_at: '2026-11-25T12:00:00+00:00',
+        }),
+      ],
+      attendance: [attendance('1', '3'), attendance('2', '3')],
+      jotform_submission: [],
+      lesson_signoff_report: [],
+    });
+
+    const { smtp, sent } = fakeSmtp();
+    await sendDueMonthReports(f.db, smtp, GATED, K_BUSINESS, Date.parse('2026-11-29T15:00:00Z'));
+
+    expect(sent[0]?.subject).toBe(
+      'Lesson sign-offs - November 2026: 1 awaiting approval, 1 unsigned',
+    );
+    // The stored figure is what the email said: a held lesson is not an
+    // unsigned one, so the month's history does not blame the studio for a
+    // signature nobody was ever asked for.
+    expect(f.tables.lesson_signoff_report?.[0]).toMatchObject({ unsigned_count: 1 });
   });
 });

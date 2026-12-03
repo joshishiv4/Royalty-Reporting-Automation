@@ -4,7 +4,19 @@ import type { SupabaseClient } from '../supabase/client.js';
 
 /**
  * Lesson sign-off (task 038, phase 1): an attended SDC lesson -> one
- * lesson_signoff row -> one email to the admin with a prefilled Jotform link.
+ * lesson_signoff row -> one email to THE STUDENT'S PARENT with a prefilled
+ * Jotform link.
+ *
+ * WHO RECEIVES IT (task 042, 2 Dec 2026). Until then every link went to the one
+ * SIGNOFF_TO address and the admin forwarded it by hand - the last manual step
+ * in an otherwise automatic flow. The parent is now recorded once, by an admin
+ * in the portal, because WellnessLiving has NO relationships API (WL Support,
+ * Nov 2026): the Relationships section is UI-only and seven candidate paths
+ * 404. See migration 0075.
+ *
+ * SIGNOFF_TO still receives the ADMIN mail - the month-end report, the
+ * missing-PDF alert, the no-longer-attended flag - and no longer receives a
+ * single sign-off link or reminder.
  *
  * THE MANUAL PROCESS THIS REPLACES. After every lesson the studio admin built a
  * Jotform "Student Lesson Confirmation Form" by hand (Student, Date, Teacher
@@ -17,7 +29,8 @@ import type { SupabaseClient } from '../supabase/client.js';
  * merged files are named "... - SELF PAY" too. No other group: skipped
  * 'no-fi'. Two: skipped 'multiple-fi' - the studio decides, this never guesses.
  * A skipped lesson is re-evaluated every run, so tagging the FI in WL lets it
- * through without anyone touching this database.
+ * through without anyone touching this database. 'no-parent' works the same way:
+ * mapping the parent in the portal releases every held lesson on the next pass.
  *
  * WHICH LESSONS. Attended only (`id_visit = 3`), on or after SIGNOFF_START_DATE
  * (local lesson date), and only classes whose WL title starts with one of
@@ -49,7 +62,95 @@ export const JOTFORM_FIELDS = {
   lessonId: 'lessonId',
 } as const;
 
-export type SkipReason = 'no-fi' | 'multiple-fi' | 'missing-detail';
+/**
+ * Why a lesson was not sent.
+ *
+ * A RUNTIME ARRAY WITH THE TYPE DERIVED FROM IT, not a bare union, and 0085 is
+ * the reason. This was a union; the same list also lived in
+ * lesson_signoff_skip_reason_check, written once in 0070 and never updated. When
+ * 042 added 'no-parent' here, the database went on rejecting it, so the first
+ * lesson for an unmapped student failed its upsert instead of being recorded as
+ * held - the row never landed, nothing showed in the report, and the hourly pass
+ * retried it forever.
+ *
+ * A union type vanishes at compile time, so nothing could compare it with the
+ * SQL. This array survives into the test that does exactly that
+ * (tests/lesson-signoff-skip-reasons.test.ts), and SkipReason is derived from it
+ * so the two cannot disagree.
+ *
+ * The same failure app.signoff_can_sign() exists to prevent for the SIGNER list,
+ * where the rule lives in the database because two repositories need it.
+ */
+export const SKIP_REASONS = ['no-fi', 'multiple-fi', 'missing-detail', 'no-parent'] as const;
+
+export type SkipReason = (typeof SKIP_REASONS)[number];
+
+/**
+ * One student's parent mapping, as public.signoff_parent_recipient() returns it.
+ * NULL from SQL arrives as null here: nobody has mapped this student.
+ */
+export interface ParentMapping {
+  readonly uid: string;
+  readonly parent_uid: string | null;
+  readonly relationship_type: string;
+  readonly parent_email: string | null;
+  readonly can_sign: boolean;
+}
+
+/**
+ * Who, if anyone, may receive this student's sign-off form.
+ *
+ * FOUR WAYS TO HAVE NO RECIPIENT, AND THEY ARE DELIBERATELY ONE OUTCOME. No
+ * mapping at all; a mapping whose relationship may not sign; a mapped parent
+ * whose person row carries no email; a blank address. Each stops the send, each
+ * is waiting on a human, and each shows in the report as 'no-parent'. Splitting
+ * them into separate skip reasons would multiply the report's statuses without
+ * changing what anybody does next - the admin opens the mapping either way.
+ *
+ * WHY THE ELIGIBILITY IS NOT DECIDED HERE. `can_sign` comes from
+ * app.signoff_can_sign() in the database, because the portal (a different
+ * repository) must give the admin the same answer when they save. A copy of the
+ * rule in this file is a copy that will drift. This function trusts the flag and
+ * never second-guesses the relationship type - with ONE exception below, which
+ * is there because the cost of that particular mistake is not symmetrical.
+ *
+ * THE EXCEPTION. `child`, `dependent` and `care_receiver` describe someone who
+ * depends on the STUDENT - WL names the same relationship from both ends, so
+ * these are read from the student's side. Emailing a student's lesson details to
+ * their own child is a privacy incident rather than a misconfiguration, so it is
+ * refused here as well as in SQL. Two guards for one rule is duplication; two
+ * guards for the rule with a victim is the point.
+ */
+export const NEVER_A_SIGNER: ReadonlyArray<string> = ['child', 'dependent', 'care_receiver'];
+
+export function chooseRecipient(
+  mapping: ParentMapping | null,
+): { email: string } | { skip: 'no-parent' } {
+  if (mapping === null) return { skip: 'no-parent' };
+  if (NEVER_A_SIGNER.includes(mapping.relationship_type)) return { skip: 'no-parent' };
+  if (!mapping.can_sign) return { skip: 'no-parent' };
+  const email = mapping.parent_email?.trim() ?? '';
+  if (email.length === 0) return { skip: 'no-parent' };
+  return { email };
+}
+
+/**
+ * The mapping for one student, or null.
+ *
+ * Read through a function, not a table: app.student_parent lives in the portal's
+ * `app` schema (0047's separation) and this client addresses `public` only.
+ */
+export async function parentMapping(
+  db: SupabaseClient,
+  uid: string,
+): Promise<ParentMapping | null> {
+  const row = await db.rpc<ParentMapping | null | unknown[]>('signoff_parent_recipient', {
+    p_uid: uid,
+  });
+  // A SQL NULL comes back as null; an empty PostgREST body parses to [].
+  if (row === null || Array.isArray(row)) return null;
+  return row;
+}
 
 /** The settings that must all be present before anything is created or sent. */
 export function missingSignoffSettings(config: Pick<AppConfig, 'signoff' | 'smtp'>): string[] {
@@ -219,12 +320,22 @@ export interface SignoffEmailInput extends SignoffFields {
   readonly url: string;
 }
 
-/** One email per lesson, to the admin address. Plain text; smtp.ts adds the HTML part. */
+/**
+ * One email per lesson, to the student's parent. Plain text; smtp.ts adds HTML.
+ *
+ * WRITTEN FOR A PARENT, NOT FOR STAFF (task 042). The first version went to the
+ * studio admin, who knew what a "sign-off" was and what to do with it. This one
+ * is read cold by somebody who was not expecting it, so it names the student in
+ * the subject, says who it is from before it asks for anything, and gives the
+ * lesson details they are being asked to confirm. The WL visit id is gone: it
+ * meant something to the admin and nothing to a parent.
+ */
 export function signoffEmail(input: SignoffEmailInput): { subject: string; text: string } {
   return {
-    subject: `Lesson sign-off: ${input.studentName} - ${input.lessonDate}, ${input.lessonTime}`,
+    subject: `Please confirm ${input.studentName}'s lesson - ${input.lessonDate}`,
     text: [
-      'A lesson needs a signature on the Student Lesson Confirmation Form.',
+      `${input.studentName} attended a lesson at The Spin DJ Academy, and we need`,
+      'a parent or guardian to confirm it on the Student Lesson Confirmation Form.',
       '',
       `Student: ${input.studentName}`,
       `Date: ${input.lessonDate}`,
@@ -233,10 +344,14 @@ export function signoffEmail(input: SignoffEmailInput): { subject: string; text:
       `Course Code: ${input.courseCode}`,
       `FI: ${input.fiTitle}`,
       '',
-      'Sign-off form, with these details already filled in:',
+      'The form below already has these details filled in - please check them,',
+      'sign, and submit:',
       input.url,
       '',
-      `Sent automatically by the lesson sign-off sync. WellnessLiving visit ${input.kVisit}.`,
+      'If anything above looks wrong, please reply to this email instead of',
+      'signing, and we will correct it.',
+      '',
+      'The Spin DJ Academy',
     ].join('\n'),
   };
 }
@@ -449,6 +564,13 @@ export async function isSignoffCandidate(
 
 export type SignoffResult =
   | { readonly kind: 'sent' }
+  /**
+   * The row is written and pending, and SIGNOFF_REQUIRE_APPROVAL is on: an
+   * admin must release it before anything is emailed. A terminal outcome for
+   * this pass, not a failure - lesson-signoff-approval.ts sends it once the
+   * approval is recorded.
+   */
+  | { readonly kind: 'awaiting-approval' }
   | { readonly kind: 'skipped'; readonly reason: SkipReason }
   | { readonly kind: 'already-done' }
   | { readonly kind: 'gone' }
@@ -529,6 +651,15 @@ export async function processLessonSignoff(
     skip = 'missing-detail';
   }
 
+  // The recipient is resolved BEFORE the row is written, so a lesson nobody can
+  // be sent is stored as skipped rather than left pending and retried hourly
+  // forever. Order matters only for which reason is recorded when more than one
+  // applies: an untagged FI is the studio's existing queue and stays first.
+  const recipient = skip === null ? chooseRecipient(await parentMapping(db, a.uid)) : null;
+  if (skip === null && recipient !== null && 'skip' in recipient) {
+    skip = recipient.skip;
+  }
+
   // `id` is not in the payload, so on conflict the row keeps the UUID it was
   // created with: a pending lesson re-sent next hour carries the SAME lessonId.
   const written = await db.upsert<{ id?: string }>(
@@ -562,6 +693,19 @@ export async function processLessonSignoff(
     return { kind: 'send-failed', detail: 'lesson_signoff id was not returned by the write' };
   }
 
+  // THE APPROVAL GATE (task 044). Held HERE, after the row is written and after
+  // the recipient has been resolved, which is what makes the hold meaningful:
+  // the queue can show the admin who the form would go to, and a lesson nobody
+  // can be sent is already recorded as skipped above rather than sitting in the
+  // queue as something to release.
+  //
+  // Unconditional while the flag is on, even for a lesson that IS approved.
+  // Sending approved lessons belongs to one place - the release pass - so there
+  // is a single door to re-check attendance and the mapping behind, and no path
+  // where the hourly candidate sweep emails something the release pass thought
+  // it owned.
+  if (signoff.requireApproval) return { kind: 'awaiting-approval' };
+
   // Narrowed by the missing-detail check above.
   const fields: SignoffFields = {
     studentName: student as string,
@@ -577,7 +721,10 @@ export async function processLessonSignoff(
     kVisit,
     url: buildPrefillUrl(signoff, fields),
   });
-  const result = await smtp.send({ to: signoff.to ?? '', subject: mail.subject, text: mail.text });
+  // Narrowed by the skip above: a recipient that could not sign became
+  // 'no-parent' and returned, so reaching here means an address was resolved.
+  const to = (recipient as { email: string }).email;
+  const result = await smtp.send({ to, subject: mail.subject, text: mail.text });
   if (!result.ok) return { kind: 'send-failed', detail: result.detail ?? 'unknown error' };
 
   await db.update(
@@ -609,7 +756,16 @@ async function teacherName(
   return personName(db, `k_staff=eq.${row.k_staff}`);
 }
 
-async function personName(db: SupabaseClient, filter: string): Promise<string | null> {
+/**
+ * A person's display name from `public.person`, or null.
+ *
+ * Exported for the approval queue (task 044), which needs the mapped parent's
+ * name beside their address: the portal's own signoff_student_relations is
+ * gated on app.current_is_admin() and so returns nothing to the service role.
+ * A second copy of "first and last, trimmed, empty is null" is a second thing
+ * to keep in step.
+ */
+export async function personName(db: SupabaseClient, filter: string): Promise<string | null> {
   const rows = await db.select<{ first_name: string | null; last_name: string | null }>(
     'person',
     `${filter}&select=first_name,last_name&limit=1`,

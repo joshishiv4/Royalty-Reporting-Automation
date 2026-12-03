@@ -100,11 +100,23 @@ export function monthTabTitle(month: string): string {
  * either way (a signature happened); its Reason column carries the warning.
  */
 export function statusOf(
-  l: Pick<ReportLesson, 'status' | 'no_longer_attended'>,
-): 'Signed' | 'Unsigned' | 'Not sent' | 'Not attended' {
+  l: Pick<ReportLesson, 'status' | 'no_longer_attended' | 'approved_at'>,
+  requireApproval: boolean,
+): 'Signed' | 'Unsigned' | 'Not sent' | 'Not attended' | 'Awaiting approval' {
   if (l.status === 'signed') return 'Signed';
   if (l.status === 'skipped') return 'Not sent';
   if (l.no_longer_attended === true) return 'Not attended';
+  // AFTER the three above and BEFORE 'Unsigned'. A lesson WL has un-attended is
+  // not waiting for anybody, whatever its approval says; and a held lesson has
+  // not been emailed, so calling it 'Unsigned' would put it in the column the
+  // studio reads as "chase the parent".
+  //
+  // The gate is a parameter because it cannot be derived from the row: with
+  // approval off, a pending row with no approval is a send that failed, which is
+  // what 'Unsigned' has always meant here.
+  if (requireApproval && l.status === 'pending' && l.approved_at === null) {
+    return 'Awaiting approval';
+  }
   return 'Unsigned';
 }
 
@@ -124,13 +136,16 @@ export function studioTime(iso: string | null, timeZone: string): string {
 }
 
 /** Why a lesson is not (yet) signed, in words. Empty for a signed lesson. */
-function reasonOf(l: ReportLesson): string {
+function reasonOf(l: ReportLesson, requireApproval: boolean): string {
   if (l.no_longer_attended === true) {
     return l.status === 'signed'
       ? 'Signed, but WellnessLiving no longer marks this lesson attended - check with the studio'
       : 'WellnessLiving no longer marks this lesson attended - reminders stopped';
   }
   if (l.status === 'skipped') return SKIP_TEXT[l.skip_reason ?? ''] ?? l.skip_reason ?? 'unknown';
+  if (requireApproval && l.status === 'pending' && l.approved_at === null) {
+    return 'Waiting for an admin to release it - portal, Admin → Approvals. Nothing has been emailed.';
+  }
   if (l.status === 'pending') return 'Form email not sent yet - retried automatically';
   return '';
 }
@@ -153,6 +168,11 @@ export const COLORS = {
   unsignedText: rgb('7f6000'),
   notSentBg: rgb('f4cccc'),
   notSentText: { red: 0.6, green: 0, blue: 0 },
+  // Task 044. Blue rather than the unsigned amber: a held lesson is waiting on
+  // the STUDIO, and nothing has gone wrong with it. Amber here would read as a
+  // problem to fix in WellnessLiving, which is what the amber rows are.
+  awaitingBg: rgb('cfe2f3'),
+  awaitingText: rgb('0b4f6c'),
 } as const;
 
 const STATUS_STYLE: Readonly<Record<string, { background: Rgb; color: Rgb }>> = {
@@ -160,6 +180,7 @@ const STATUS_STYLE: Readonly<Record<string, { background: Rgb; color: Rgb }>> = 
   Unsigned: { background: COLORS.unsignedBg, color: COLORS.unsignedText },
   'Not sent': { background: COLORS.notSentBg, color: COLORS.notSentText },
   'Not attended': { background: COLORS.subHeaderBg, color: COLORS.quiet },
+  'Awaiting approval': { background: COLORS.awaitingBg, color: COLORS.awaitingText },
 };
 
 /** Pixel widths, column A onwards, matching SHEET_HEADER. */
@@ -172,13 +193,15 @@ const plain = (text: string): SheetCell => ({ text });
 
 /** One lesson as a table row. */
 function lessonRow(
-  signoff: Pick<SignoffConfig, 'formHost' | 'formId' | 'timeZone'>,
+  signoff: Pick<SignoffConfig, 'formHost' | 'formId' | 'timeZone' | 'requireApproval'>,
   l: ReportLesson,
   pdfLinks: ReadonlyMap<string, string>,
 ): SheetCell[] {
-  const status = statusOf(l);
+  const status = statusOf(l, signoff.requireApproval);
   // No form link for a lesson WL no longer marks attended: nobody should sign it.
-  const fields = status === 'Unsigned' ? fieldsOf(l) : null;
+  // A HELD lesson keeps its link, and it is the same link the parent will get -
+  // being able to open and read it is the whole point of a review gate.
+  const fields = status === 'Unsigned' || status === 'Awaiting approval' ? fieldsOf(l) : null;
   const pdfLink = l.status === 'signed' ? pdfLinks.get(l.id) : undefined;
   let pdf: SheetCell = plain('');
   if (pdfLink !== undefined) pdf = { text: 'Open PDF', link: pdfLink };
@@ -193,7 +216,7 @@ function lessonRow(
     { text: l.course_code, fit: 'wrap' },
     plain(l.fi_title ?? ''),
     { text: status, bold: true, ...STATUS_STYLE[status] },
-    { text: reasonOf(l), fit: 'wrap' },
+    { text: reasonOf(l, signoff.requireApproval), fit: 'wrap' },
     plain(studioTime(l.sent_at, signoff.timeZone)),
     plain(l.status === 'skipped' ? '' : String(l.reminder_count)),
     plain(studioTime(l.signed_at, signoff.timeZone)),
@@ -208,14 +231,15 @@ function lessonRow(
  * PDF's link; `nowMs` is when this run wrote it, shown in studio time.
  */
 export function monthTabLayout(
-  signoff: Pick<SignoffConfig, 'formHost' | 'formId' | 'timeZone'>,
+  signoff: Pick<SignoffConfig, 'formHost' | 'formId' | 'timeZone' | 'requireApproval'>,
   month: string,
   lessons: readonly ReportLesson[],
   unmatched: readonly UnmatchedSubmission[],
   pdfLinks: ReadonlyMap<string, string>,
   nowMs: number,
 ): TabLayout {
-  const count = (s: string) => lessons.filter((l) => statusOf(l) === s).length;
+  const count = (s: string) =>
+    lessons.filter((l) => statusOf(l, signoff.requireApproval) === s).length;
   const flagged = lessons.filter((l) => l.no_longer_attended === true).length;
   const rows: SheetCell[][] = [
     [
@@ -231,6 +255,12 @@ export function monthTabLayout(
         text:
           `Lessons: ${String(lessons.length)}    Signed: ${String(count('Signed'))}    ` +
           `Unsigned: ${String(count('Unsigned'))}    Not sent: ${String(count('Not sent'))}` +
+          // Shown whenever the gate is on, at zero as well: a backlog must be
+          // visible here rather than merely absent, and "0" is what says the
+          // queue is clear.
+          (signoff.requireApproval
+            ? `    Awaiting approval: ${String(count('Awaiting approval'))}`
+            : '') +
           (flagged > 0 ? `    No longer attended in WL - check: ${String(flagged)}` : ''),
         bold: true,
         fit: 'overflow',

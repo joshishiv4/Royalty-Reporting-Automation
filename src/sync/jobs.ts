@@ -7,6 +7,7 @@ import {
   runGhlMatchSyncPass,
   runLessonSignoffCheckPass,
   runLessonSignoffFilePass,
+  runLessonSignoffReleasePass,
   runLessonSignoffRemindPass,
   runLessonSignoffReportPass,
   runLessonSignoffSyncPass,
@@ -131,6 +132,7 @@ export const JOB_GROUPS: readonly JobGroup[] = [
     passes: [
       { job: 'member_group_sync', run: runMemberGroupSyncPass },
       { job: 'lesson_signoff_sync', run: runLessonSignoffSyncPass },
+      { job: 'lesson_signoff_release', run: runLessonSignoffReleasePass },
       { job: 'lesson_signoff_check', run: runLessonSignoffCheckPass },
       { job: 'lesson_signoff_remind', run: runLessonSignoffRemindPass },
       { job: 'lesson_signoff_file', run: runLessonSignoffFilePass },

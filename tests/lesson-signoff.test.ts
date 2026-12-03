@@ -5,6 +5,7 @@ import type { SupabaseClient } from '../src/supabase/client.js';
 import {
   buildPrefillUrl,
   chooseFi,
+  chooseRecipient,
   classFamily,
   courseCode,
   formatLessonDate,
@@ -14,6 +15,8 @@ import {
   localDate,
   missingSignoffSettings,
   processLessonSignoff,
+  signoffEmail,
+  type ParentMapping,
 } from '../src/sync/lesson-signoff.js';
 
 const K_BUSINESS = '111111';
@@ -36,6 +39,13 @@ const SIGNOFF: SignoffConfig = {
   apiHost: 'api.example.test',
   apiKey: 'test-jotform-key',
   timeZone: 'America/New_York',
+  // THE FLAG OFF IS TASK 042's BEHAVIOUR, and every assertion in this file was
+  // written against it. Setting it false here rather than reaching for a new
+  // fixture is deliberate: the whole existing suite then stands as the proof
+  // that turning the gate off restores what 042 did, which is one of task
+  // 044's acceptance criteria. The gate ON is covered in
+  // lesson-signoff-approval.test.ts.
+  requireApproval: false,
   drive: {
     oauthHost: null,
     apiHost: null,
@@ -177,6 +187,7 @@ describe('missingSignoffSettings', () => {
       apiHost: null,
       apiKey: null,
       timeZone: 'America/New_York',
+      requireApproval: false,
       drive: {
         oauthHost: null,
         apiHost: null,
@@ -225,6 +236,8 @@ interface World {
   person: Record<string, { first_name: string; last_name: string; k_staff?: string }>;
   groups: Array<{ k_member_group: string; title: string }>;
   members: Array<{ k_member_group: string; uid: string }>;
+  /** What signoff_parent_recipient() answers, by student uid. */
+  parents: Record<string, ParentMapping | null>;
 }
 
 function world(over: Partial<World> = {}): World {
@@ -260,6 +273,17 @@ function world(over: Partial<World> = {}): World {
       { k_member_group: 'g-sdc', uid: 'stu' },
       { k_member_group: 'g-fi', uid: 'stu' },
     ],
+    // A mapped parent is the DEFAULT so that every pre-existing test goes on
+    // exercising what it was written for. A test about the recipient overrides it.
+    parents: {
+      stu: {
+        uid: 'stu',
+        parent_uid: 'par',
+        relationship_type: 'parent',
+        parent_email: 'parent@example.test',
+        can_sign: true,
+      },
+    },
     ...over,
   };
 }
@@ -324,6 +348,11 @@ function fakeDb(w: World, opts: { returnId?: boolean } = {}) {
         opts.returnId === false ? rows : rows.map((r) => ({ id: SIGNOFF_ID, ...r })),
       );
     }),
+    rpc: vi.fn((fn: string, args: Record<string, unknown>) =>
+      Promise.resolve(
+        fn === 'signoff_parent_recipient' ? (w.parents[String(args['p_uid'])] ?? null) : null,
+      ),
+    ),
     update: vi.fn((_t: string, patch: Record<string, unknown>, query: string) => {
       updates.push({ patch, query });
       return Promise.resolve([patch]);
@@ -346,6 +375,17 @@ function fakeSmtp(ok = true) {
 const run = (db: SupabaseClient, smtp: SmtpClient, kVisit = 'v1') =>
   processLessonSignoff(db, smtp, SIGNOFF, K_BUSINESS, kVisit, '2026-11-25T10:00:00.000Z');
 
+/** The same lesson with the approval gate ON (task 044). `SIGNOFF` has it off. */
+const runGated = (db: SupabaseClient, smtp: SmtpClient, kVisit = 'v1') =>
+  processLessonSignoff(
+    db,
+    smtp,
+    { ...SIGNOFF, requireApproval: true },
+    K_BUSINESS,
+    kVisit,
+    '2026-11-25T10:00:00.000Z',
+  );
+
 describe('processLessonSignoff', () => {
   it('snapshots the form fields, emails the admin once, and marks it sent', async () => {
     const { db, upserts, updates } = fakeDb(world());
@@ -364,7 +404,10 @@ describe('processLessonSignoff', () => {
       skip_reason: null,
     });
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.to).toBe('admin@example.test');
+    // The PARENT, not SIGNOFF_TO. Task 042 moved the recipient; the admin
+    // address is still configured here, so this would still read
+    // 'admin@example.test' if the old behaviour came back.
+    expect(sent[0]?.to).toBe('parent@example.test');
     expect(sent[0]?.text).toContain('Date: Tuesday, November 24, 2026');
     expect(sent[0]?.text).toContain('Time: 5:30 PM');
     expect(sent[0]?.text).toContain('https://form.example.test/42?student=Test%20Student');
@@ -523,5 +566,211 @@ describe('sign-off settings from the environment', () => {
     expect(runtimeOptionsSchema.safeParse({ SIGNOFF_START_DATE: '24/11/2026' }).success).toBe(
       false,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 042 - the form goes to the student's parent
+// ---------------------------------------------------------------------------
+
+const mapping = (over: Partial<ParentMapping> = {}): ParentMapping => ({
+  uid: 'stu',
+  parent_uid: 'par',
+  relationship_type: 'parent',
+  parent_email: 'parent@example.test',
+  can_sign: true,
+  ...over,
+});
+
+describe('chooseRecipient', () => {
+  it('returns the parent address for a relationship that may sign', () => {
+    expect(chooseRecipient(mapping())).toEqual({ email: 'parent@example.test' });
+    expect(chooseRecipient(mapping({ relationship_type: 'guardian' }))).toEqual({
+      email: 'parent@example.test',
+    });
+  });
+
+  it('holds a student nobody has mapped', () => {
+    expect(chooseRecipient(null)).toEqual({ skip: 'no-parent' });
+  });
+
+  it('holds a relationship the database says may not sign', () => {
+    expect(chooseRecipient(mapping({ relationship_type: 'spouse', can_sign: false }))).toEqual({
+      skip: 'no-parent',
+    });
+  });
+
+  // The defence-in-depth case. These three describe someone who depends on the
+  // STUDENT, so they are refused here even when the database contradicts itself
+  // and says they may sign - which is the only way this assertion can fail.
+  it.each(['child', 'dependent', 'care_receiver'])(
+    'never sends to a %s of the student, even if can_sign is true',
+    (relationship_type) => {
+      expect(chooseRecipient(mapping({ relationship_type, can_sign: true }))).toEqual({
+        skip: 'no-parent',
+      });
+    },
+  );
+
+  it('holds a mapped parent whose profile carries no address', () => {
+    expect(chooseRecipient(mapping({ parent_email: null }))).toEqual({ skip: 'no-parent' });
+    expect(chooseRecipient(mapping({ parent_email: '   ' }))).toEqual({ skip: 'no-parent' });
+  });
+});
+
+describe('the sign-off email a parent receives', () => {
+  const mail = () =>
+    signoffEmail({
+      studentName: 'Test Student',
+      lessonDate: 'Tuesday, November 24, 2026',
+      lessonTime: '5:30 PM',
+      teacherName: 'Test Teacher',
+      courseCode: 'MUSIC FOR EVERYONE',
+      fiTitle: 'ISS',
+      lessonId: SIGNOFF_ID,
+      kVisit: 'v1',
+      url: 'https://form.example.test/42?student=Test%20Student',
+    });
+
+  it('names the student in the subject, so it is not mistaken for spam', () => {
+    expect(mail().subject).toBe(
+      "Please confirm Test Student's lesson - Tuesday, November 24, 2026",
+    );
+  });
+
+  it('says who it is from and what is being asked before it asks', () => {
+    expect(mail().text).toContain('The Spin DJ Academy');
+    expect(mail().text).toContain('parent or guardian to confirm');
+  });
+
+  // The WL visit id meant something to the admin who used to receive this and
+  // nothing to a parent. Leaving internal identifiers in mail that now goes to
+  // a household is the kind of thing nobody notices until a parent asks.
+  it('carries no WellnessLiving visit id', () => {
+    expect(mail().text).not.toContain('v1');
+    expect(mail().text).not.toContain('WellnessLiving');
+  });
+});
+
+describe('processLessonSignoff - the recipient', () => {
+  it('holds an unmapped student as no-parent and sends nothing', async () => {
+    const { db, upserts } = fakeDb(world({ parents: {} }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await run(db, smtp)).toEqual({ kind: 'skipped', reason: 'no-parent' });
+    expect(sent).toHaveLength(0);
+    expect(upserts[0]).toMatchObject({ status: 'skipped', skip_reason: 'no-parent' });
+  });
+
+  it('holds a mapped sibling - recorded, but never a signer', async () => {
+    const { db, upserts } = fakeDb(
+      world({
+        parents: { stu: mapping({ relationship_type: 'sibling', can_sign: false }) },
+      }),
+    );
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await run(db, smtp)).toEqual({ kind: 'skipped', reason: 'no-parent' });
+    expect(sent).toHaveLength(0);
+    expect(upserts[0]).toMatchObject({ skip_reason: 'no-parent' });
+  });
+
+  // The release. This is the whole promise of holding rather than falling back:
+  // the studio maps the parent and the next pass sends, with nobody touching
+  // this database or re-running anything by hand.
+  it('sends on the next pass once the parent is mapped', async () => {
+    const { db, upserts } = fakeDb(world({ parents: {} }));
+    const { smtp } = fakeSmtp();
+    expect(await run(db, smtp)).toEqual({ kind: 'skipped', reason: 'no-parent' });
+
+    const mapped = fakeDb(world({ parents: { stu: mapping() } }));
+    const second = fakeSmtp();
+    expect(await run(mapped.db, second.smtp)).toEqual({ kind: 'sent' });
+    expect(second.sent[0]?.to).toBe('parent@example.test');
+    expect(mapped.upserts[0]).toMatchObject({ status: 'pending', skip_reason: null });
+    expect(upserts[0]).toMatchObject({ skip_reason: 'no-parent' });
+  });
+
+  it('prefers the FI reason when the student is both untagged and unmapped', async () => {
+    const { db } = fakeDb(
+      world({
+        parents: {},
+        groups: [{ k_member_group: 'g-sdc', title: 'SDC Clients' }],
+        members: [{ k_member_group: 'g-sdc', uid: 'stu' }],
+      }),
+    );
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await run(db, smtp)).toEqual({ kind: 'skipped', reason: 'no-fi' });
+    expect(sent).toHaveLength(0);
+  });
+});
+
+describe('the approval gate (task 044)', () => {
+  // THE WHOLE POINT. Nothing reaches a parent until an admin releases it.
+  it('writes the row pending and emails nobody while the gate is on', async () => {
+    const { db, upserts, updates } = fakeDb(world());
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await runGated(db, smtp)).toEqual({ kind: 'awaiting-approval' });
+
+    expect(sent).toEqual([]);
+    // The row is still written, with every form field snapshotted: the queue
+    // shows the admin a lesson, not a promise to look one up later.
+    expect(upserts).toHaveLength(1);
+    expect(upserts[0]).toMatchObject({
+      k_visit: 'v1',
+      student_name: 'Test Student',
+      teacher_name: 'Test Teacher',
+      fi_title: 'ISS',
+      status: 'pending',
+      skip_reason: null,
+    });
+    // Nothing is marked sent, and approved_at is NOT written here: 'pending
+    // with no approval' is what awaiting approval means.
+    expect(updates).toEqual([]);
+  });
+
+  // The gate sits AFTER the skip decision on purpose. A lesson nobody can be
+  // sent must not queue up as something an admin can release - there is
+  // nothing they could do with it but map a parent, which is a different
+  // screen.
+  it('still records a skip rather than holding a lesson with no FI', async () => {
+    const { db, upserts } = fakeDb(world({ members: [{ k_member_group: 'g-sdc', uid: 'stu' }] }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await runGated(db, smtp)).toEqual({ kind: 'skipped', reason: 'no-fi' });
+    expect(sent).toEqual([]);
+    expect(upserts[0]).toMatchObject({ status: 'skipped', skip_reason: 'no-fi' });
+  });
+
+  it('still records an unmapped student as no-parent, not as awaiting approval', async () => {
+    const { db, upserts } = fakeDb(world({ parents: {} }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await runGated(db, smtp)).toEqual({ kind: 'skipped', reason: 'no-parent' });
+    expect(sent).toEqual([]);
+    expect(upserts[0]).toMatchObject({ status: 'skipped', skip_reason: 'no-parent' });
+  });
+
+  // An acceptance criterion in its own right, and the reason every other
+  // fixture in this file sets the flag false: off must be task 042 exactly.
+  it('sends immediately with the gate off - task 042 behaviour, unchanged', async () => {
+    const { db } = fakeDb(world());
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await run(db, smtp)).toEqual({ kind: 'sent' });
+    expect(sent[0]?.to).toBe('parent@example.test');
+  });
+
+  // A held lesson is re-read every hour. It must hold again rather than
+  // leaking out on a later pass, and must not write a second row.
+  it('holds again on the next pass, without sending or rewriting', async () => {
+    const first = fakeDb(world({ signoff: [{ k_visit: 'v1', status: 'pending' }] }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await runGated(first.db, smtp)).toEqual({ kind: 'awaiting-approval' });
+    expect(sent).toEqual([]);
+    expect(first.updates).toEqual([]);
   });
 });
