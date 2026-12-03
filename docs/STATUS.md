@@ -1,7 +1,7 @@
 # Status and plan
 
-Last updated **1 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+Last updated **3 Dec 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 3 Dec update covers the `no-parent` constraint entry and the approval-gate entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -864,6 +864,101 @@ why it is shaped that way.
 | Health views and RLS                    | ✅ applied + proven on the live DB (21 Aug 2026)          |
 
 ## In progress
+
+### The approval gate — all three subtasks code complete, `0086` **not applied**, no live run yet (3 Dec 2026)
+
+Task 044 (`Tasks/active/044-signoff-admin-approval-gate/`), ticket
+`HRRAFEBAV-181` subtask `182`. With `SIGNOFF_REQUIRE_APPROVAL` on — the default —
+`processLessonSignoff` writes the lesson row and returns `awaiting-approval`
+instead of emailing, and a new `lesson_signoff_release` pass sends the lessons an
+admin has approved.
+
+**Why it exists.** Task 042 removed the last human from the loop. Before 042,
+`SIGNOFF_TO` meant the admin saw every link and forwarded it by hand; that
+forwarding was manual work the automation existed to remove, and it was *also* the
+only thing standing between this system and a parent's inbox. The 216
+student→parent mappings were entered by hand, so the studio wants a person to see
+each one before the automation is trusted end to end. **The studio has already been
+told the gate exists**, in a client update drafted 3 Dec 2026.
+
+**Built:** `0086` (`approved_at`, `approved_by`, the approved-and-unsent index,
+`public.signoff_approve`), the flag through `src/config/schema.ts` and
+`src/config/index.ts`, the gate inside `processLessonSignoff`,
+`src/sync/lesson-signoff-approval.ts`, and the pass wired into `jobs.ts` and both
+of `pass.ts`'s registries. 85 tests across the three files; nine mutations red,
+including removing the gate, defaulting the flag off, and dropping each of the
+three send-time re-checks.
+
+**Decided, and recorded because the alternatives look reasonable.** Approval is a
+column and not a `status` value, so the phase ends by setting the flag to
+`false` and nothing else — a status value would need a second migration to walk
+held rows back to `pending`. The setter is `SECURITY DEFINER` because
+`lesson_signoff` is RLS-on with no policies, so its `app.current_is_admin()`
+check *is* the boundary. The release pass runs whether or not the gate is on, so
+turning the phase off does not strand lessons approved while it was on.
+
+**A real defect the tests found**: the flag was declared and consumed but never
+read from `processEnv` — `loadConfig` maps each sign-off setting by name, and
+mine was missing, so `SIGNOFF_REQUIRE_APPROVAL=false` would have been silently
+ignored and every deployment would have held forever. Caught by the config test
+asserting that `false` turns it off, not by typecheck.
+
+**Subtask `183` is also code complete (3 Dec 2026)**, in both repositories.
+`api/signoff-approval.ts` serves the queue — each lesson with **the prefilled
+link built by the code that sends it** — and takes a `POST ?id=` to email one
+now, re-checking at send time. In the portal: `app/lib/signoff-service.ts`,
+`app/api/v1/admin/signoff-queue/route.ts`, `/admin/approvals` and a second rail
+entry beside Parent mapping. 21 portal tests and 15 route tests; twelve more
+mutations red across the two.
+
+The service owns the queue because a link builder copied into the portal could
+drift from the one that sends, and the admin would then approve a link that looks
+right while a different one is emailed — the one failure a review gate must not
+have. The portal answers "is this an admin", because the service knows a token
+and not a human; and the GET route's own `currentIsAdmin()` is the **only** gate
+on that data, since the service reads those lessons as service_role with no RLS
+behind it. The approval is written to the database before the service is called,
+so a failed call answers `approved: true, sent: false` and the release pass
+finishes the job.
+
+Needs two new settings to work: `PORTAL_SERVICE_TOKEN` here and
+`SIGNOFF_SERVICE_URL` / `SIGNOFF_SERVICE_TOKEN` in the portal. Unset means the
+approvals page says so; the gate still holds either way, because the approval
+never travels over HTTP.
+
+**Subtask `184`, the visibility half, is code complete (3 Dec 2026).** A held
+lesson now reads as **Awaiting approval** rather than disappearing into
+"Unsigned": its own count in both month-end emails (shown even at zero while the
+gate is on, and named first in the subject when it is non-zero), its own section
+listing the held lessons and where to release them, and its own status, colour
+and reason in the report sheet — where it keeps the **same prefilled link** the
+parent will get, because an admin being asked to approve something has to be able
+to read it. 24 new tests across the report and the sheet; eleven mutations red,
+including ignoring the flag, holding an un-attended lesson, counting held lessons
+as unsigned, hiding the count when the queue is clear, and dropping the form link
+from a held row.
+
+The flag is a **parameter** in both files, never read from the row, and that is
+the whole subtlety: with the gate off, `pending and approved_at is null` is a send
+that failed and is retried hourly, so labelling it "awaiting approval" would send
+the studio to a queue that is holding nothing. The existing report and sheet
+suites run with the flag `false` and are unchanged, which is the proof that
+turning the gate off restores exactly what task 042 did.
+
+RUNBOOK §7 now carries the admin's daily routine and how the phase ends — one
+setting, no migration — including the two things to know first: drain the queue
+before flipping it, because rows left `pending` are sent on the next pass; and an
+empty value means ON.
+
+**Still outstanding for `184`: the live end-to-end run** — mark a test lesson
+attended, see it in the queue with a working link, press Send, confirm a real
+email arrives and the row reads `sent`, then turn the flag off and confirm
+automatic sending returns. It cannot be done from here: it needs `0084`, `0085`
+and `0086` applied and both services deployed with the two new settings.
+
+**Blocked on apply.** `0084`, `0085` and `0086` are all unapplied. `0085`
+must land first or the sync cannot write a `no-parent` skip at all.
+
 
 ### Lesson sign-off, phase 1 — code complete, `0070` applied, no email sent yet (25 Nov 2026)
 

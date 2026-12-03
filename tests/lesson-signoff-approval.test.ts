@@ -1,0 +1,314 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { SignoffConfig } from '../src/config/schema.js';
+import type { MailEnvelope, SmtpClient } from '../src/notify/smtp.js';
+import type { SupabaseClient } from '../src/supabase/client.js';
+import {
+  approvedUnsent,
+  releaseApprovedLesson,
+  type ReleaseResult,
+} from '../src/sync/lesson-signoff-approval.js';
+import type { ParentMapping } from '../src/sync/lesson-signoff.js';
+
+const K_BUSINESS = '111111';
+const NOW = '2026-12-03T14:00:00.000Z';
+const LESSON_ID = '11111111-2222-3333-4444-555555555555';
+
+const SIGNOFF: SignoffConfig = {
+  to: 'admin@example.test',
+  startDate: '2026-11-24',
+  classes: ['Music For Everyone'],
+  eligibleGroup: 'SDC Clients',
+  formHost: 'form.example.test',
+  formId: '42',
+  apiHost: 'api.example.test',
+  apiKey: 'test-jotform-key',
+  timeZone: 'America/New_York',
+  // ON, because this file is about what happens behind the gate.
+  requireApproval: true,
+  drive: {
+    oauthHost: null,
+    apiHost: null,
+    clientId: null,
+    clientSecret: null,
+    refreshToken: null,
+    inboxFolderId: null,
+    rootFolderId: null,
+    sheetsApiHost: null,
+  },
+};
+
+interface SignoffRow {
+  readonly id: string;
+  readonly k_visit: string;
+  readonly uid: string | null;
+  readonly status: string;
+  readonly approved_at: string | null;
+  readonly sent_at: string | null;
+  readonly reminder_count: number;
+  readonly dtl_start_local: string;
+  readonly student_name: string | null;
+  readonly teacher_name: string | null;
+  readonly course_code: string;
+  readonly fi_title: string | null;
+}
+
+function row(over: Partial<SignoffRow> = {}): SignoffRow {
+  return {
+    id: LESSON_ID,
+    k_visit: 'v1',
+    uid: 'stu',
+    status: 'pending',
+    approved_at: '2026-12-03T13:55:00+00:00',
+    sent_at: null,
+    reminder_count: 0,
+    dtl_start_local: '2026-11-24T17:30:00',
+    student_name: 'Test Student',
+    teacher_name: 'Test Teacher',
+    course_code: 'MUSIC FOR EVERYONE - LIVE PERFORMANCE INSTRUCTION - 60 MINUTES',
+    fi_title: 'ISS',
+    ...over,
+  };
+}
+
+const MAPPED: ParentMapping = {
+  uid: 'stu',
+  parent_uid: 'par',
+  relationship_type: 'parent',
+  parent_email: 'parent@example.test',
+  can_sign: true,
+};
+
+interface World {
+  readonly signoff: readonly SignoffRow[];
+  /** `id_visit` '3' is attended; anything else, or absent, is not. */
+  readonly attendance: Readonly<Record<string, string | null>>;
+  readonly parents: Readonly<Record<string, ParentMapping>>;
+}
+
+function world(over: Partial<World> = {}): World {
+  return { signoff: [row()], attendance: { v1: '3' }, parents: { stu: MAPPED }, ...over };
+}
+
+const eq = (q: string, col: string): string | undefined =>
+  new RegExp(`${col}=eq\\.([^&]+)`).exec(q)?.[1];
+
+function fakeDb(w: World) {
+  const updates: Array<{ patch: Record<string, unknown>; query: string }> = [];
+  const queries: string[] = [];
+  const read = (table: string, q: string): unknown[] => {
+    queries.push(`${table}?${q}`);
+    if (table === 'lesson_signoff') {
+      const id = eq(q, 'id');
+      if (id !== undefined) return w.signoff.filter((r) => r.id === id);
+      // approvedUnsent: pending AND approved.
+      const pending = q.includes('status=eq.pending');
+      const approved = q.includes('approved_at=not.is.null');
+      return w.signoff.filter(
+        (r) => (!pending || r.status === 'pending') && (!approved || r.approved_at !== null),
+      );
+    }
+    if (table === 'attendance') {
+      const k = eq(q, 'k_visit') ?? '';
+      const id = w.attendance[k];
+      return id === undefined ? [] : [{ id_visit: id }];
+    }
+    return [];
+  };
+  const db = {
+    select: vi.fn((t: string, q: string) => Promise.resolve(read(t, q))),
+    selectAll: vi.fn((t: string, q: string) => Promise.resolve(read(t, q))),
+    rpc: vi.fn((fn: string, args: Record<string, unknown>) =>
+      Promise.resolve(
+        fn === 'signoff_parent_recipient' ? (w.parents[String(args['p_uid'])] ?? null) : null,
+      ),
+    ),
+    update: vi.fn((_t: string, patch: Record<string, unknown>, query: string) => {
+      updates.push({ patch, query });
+      return Promise.resolve([patch]);
+    }),
+  };
+  return { db: db as unknown as SupabaseClient, updates, queries };
+}
+
+function fakeSmtp(ok = true) {
+  const sent: MailEnvelope[] = [];
+  const smtp = {
+    send: vi.fn((m: MailEnvelope) => {
+      sent.push(m);
+      return Promise.resolve(ok ? { ok: true } : { ok: false, detail: 'relay refused' });
+    }),
+  };
+  return { smtp: smtp as unknown as SmtpClient, sent };
+}
+
+const release = (db: SupabaseClient, smtp: SmtpClient, id = LESSON_ID): Promise<ReleaseResult> =>
+  releaseApprovedLesson(db, smtp, SIGNOFF, id, NOW);
+
+describe('approvedUnsent - the release queue seed', () => {
+  it('returns the approved pending lessons', async () => {
+    const { db } = fakeDb(world());
+    expect(await approvedUnsent(db, K_BUSINESS)).toEqual([LESSON_ID]);
+  });
+
+  it('asks for pending AND approved, so an unapproved lesson is never seeded', async () => {
+    const { db, queries } = fakeDb(world());
+    await approvedUnsent(db, K_BUSINESS);
+    expect(queries[0]).toContain('status=eq.pending');
+    expect(queries[0]).toContain('approved_at=not.is.null');
+  });
+
+  it('skips a pending lesson nobody has approved', async () => {
+    const { db } = fakeDb(world({ signoff: [row({ approved_at: null })] }));
+    expect(await approvedUnsent(db, K_BUSINESS)).toEqual([]);
+  });
+
+  it('skips a lesson already sent', async () => {
+    const { db } = fakeDb(world({ signoff: [row({ status: 'sent', sent_at: NOW })] }));
+    expect(await approvedUnsent(db, K_BUSINESS)).toEqual([]);
+  });
+});
+
+describe('releaseApprovedLesson - the send', () => {
+  it('emails the parent and marks the lesson sent', async () => {
+    const { db, updates } = fakeDb(world());
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await release(db, smtp)).toEqual({ kind: 'sent' });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.to).toBe('parent@example.test');
+    expect(sent[0]?.text).toContain('Date: Tuesday, November 24, 2026');
+    expect(sent[0]?.text).toContain('Time: 5:30 PM');
+    // THE SAME LINK the admin approved, because it is built from the row's own
+    // id by the same builder the first send uses - not rebuilt from anything
+    // the queue or the portal passed along.
+    expect(sent[0]?.text).toContain(`&fi=ISS&lessonId=${LESSON_ID}`);
+    // `status=eq.pending` in the filter: two runs racing cannot both send.
+    expect(updates).toEqual([
+      {
+        patch: { status: 'sent', sent_at: NOW },
+        query: `id=eq.${LESSON_ID}&status=eq.pending`,
+      },
+    ]);
+  });
+
+  it('sends nothing for a lesson nobody approved', async () => {
+    const { db, updates } = fakeDb(world({ signoff: [row({ approved_at: null })] }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await release(db, smtp)).toEqual({ kind: 'not-due' });
+    expect(sent).toEqual([]);
+    expect(updates).toEqual([]);
+  });
+
+  // The pass is safe to run twice, and the send-now endpoint can race it.
+  it('sends nothing for a lesson already sent', async () => {
+    const { db, updates } = fakeDb(world({ signoff: [row({ status: 'sent', sent_at: NOW })] }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await release(db, smtp)).toEqual({ kind: 'not-due' });
+    expect(sent).toEqual([]);
+    expect(updates).toEqual([]);
+  });
+
+  it('sends nothing for a lesson id that does not exist', async () => {
+    const { db } = fakeDb(world({ signoff: [] }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await release(db, smtp)).toEqual({ kind: 'not-due' });
+    expect(sent).toEqual([]);
+  });
+});
+
+// AN APPROVAL IS NOT A STANDING ORDER. It says "this was right when I looked",
+// and these are the three things that can change between the click and the send.
+describe('releaseApprovedLesson - re-checks at send time', () => {
+  it('does not send when WellnessLiving no longer marks the lesson attended', async () => {
+    const { db, updates } = fakeDb(world({ attendance: { v1: '2' } }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await release(db, smtp)).toEqual({ kind: 'not-attended' });
+    expect(sent).toEqual([]);
+    // Nothing rewritten: WL may mark it attended again, and the approval stands.
+    expect(updates).toEqual([]);
+  });
+
+  it('does not send when the attendance row is gone', async () => {
+    const { db } = fakeDb(world({ attendance: {} }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await release(db, smtp)).toEqual({ kind: 'not-attended' });
+    expect(sent).toEqual([]);
+  });
+
+  it('does not send when the mapping has been removed, and records the skip', async () => {
+    const { db, updates } = fakeDb(world({ parents: {} }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await release(db, smtp)).toEqual({ kind: 'no-parent' });
+    expect(sent).toEqual([]);
+    // Skipped, not left pending: it stops offering itself in the queue as
+    // something the admin can release.
+    expect(updates).toEqual([
+      {
+        patch: { status: 'skipped', skip_reason: 'no-parent' },
+        query: `id=eq.${LESSON_ID}&status=eq.pending`,
+      },
+    ]);
+  });
+
+  it('does not send to a relationship that may no longer sign', async () => {
+    const { db } = fakeDb(
+      world({
+        parents: { stu: { ...MAPPED, relationship_type: 'sibling', can_sign: false } },
+      }),
+    );
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await release(db, smtp)).toEqual({ kind: 'no-parent' });
+    expect(sent).toEqual([]);
+  });
+
+  // The student's own child. Refused in this file as well as in SQL - see
+  // NEVER_A_SIGNER: emailing a child's lesson details to their dependant is a
+  // privacy incident rather than a misconfiguration.
+  it('does not send to a dependant even if the database says it may sign', async () => {
+    const { db } = fakeDb(
+      world({
+        parents: { stu: { ...MAPPED, relationship_type: 'child', can_sign: true } },
+      }),
+    );
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await release(db, smtp)).toEqual({ kind: 'no-parent' });
+    expect(sent).toEqual([]);
+  });
+
+  it('does not send when a snapshotted form field is missing', async () => {
+    const { db, updates } = fakeDb(world({ signoff: [row({ teacher_name: null })] }));
+    const { smtp, sent } = fakeSmtp();
+
+    expect(await release(db, smtp)).toEqual({ kind: 'missing-detail' });
+    expect(sent).toEqual([]);
+    expect(updates).toEqual([]);
+  });
+});
+
+describe('releaseApprovedLesson - a failed send', () => {
+  // THE ACCEPTANCE CRITERION: retryable without a second approval. The row
+  // stays pending AND approved, so the next pass seeds it again.
+  it('leaves the lesson pending and approved so the next pass retries it', async () => {
+    const { db, updates } = fakeDb(world());
+    const { smtp } = fakeSmtp(false);
+
+    expect(await release(db, smtp)).toEqual({
+      kind: 'send-failed',
+      detail: 'relay refused',
+    });
+    expect(updates).toEqual([]);
+
+    // And it is still in the seed, with nobody re-approving anything.
+    const again = fakeDb(world());
+    expect(await approvedUnsent(again.db, K_BUSINESS)).toEqual([LESSON_ID]);
+  });
+});

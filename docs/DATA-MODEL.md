@@ -1347,9 +1347,46 @@ the FI on the day: WL keeps no history, and a student who changes FI mid-month
 must keep the old one on the lessons already sent.
 
 **Skipped is not final.** A `skipped` row (`no-fi`, `multiple-fi`,
-`missing-detail`) is offered again every run, so when staff tag the FI in WL the
+`missing-detail`, `no-parent`) is offered again every run, so when staff tag the FI in WL the
 lesson goes out without anyone touching this database. A `pending` row is a send
 that failed; it is retried too.
+
+**`approved_at` / `approved_by`: the approval is a column, not a status value**
+(0086, task 044). While `SIGNOFF_REQUIRE_APPROVAL` is on, nothing is emailed to a
+parent until an admin releases it, and a lesson waiting for them is
+`status = 'pending' and approved_at is null`.
+
+The obvious design is `status = 'awaiting-approval'`, and it was the first one
+written down. It is wrong here. `pending` ALREADY MEANS "row written, email not
+sent" — a lesson waiting for an admin is a pending lesson nobody has approved, so
+the pair of columns says it without a new value. What that buys is the thing the
+gate was promised to be: **a testing phase that ends by changing a setting.** With
+a status value, turning the gate off would need a second migration to walk every
+held row back to `pending`, because the old code would not recognise the state its
+own rows were in. The "Awaiting approval" the month-end report shows is therefore a
+**derived label**, computed from these two columns, never stored.
+
+Because it is derived, **the flag has to travel with the rows.** `isAwaitingApproval`
+and `statusOf` both take `requireApproval` as a parameter and neither reads it from
+the row, because the row cannot answer it: with the gate OFF, `pending and
+approved_at is null` is a send that failed and is retried hourly. Labelling those
+"awaiting approval" would send the studio to press a button on a queue that is
+holding nothing. One consequence worth knowing: `lesson_signoff_report.unsigned_count`
+is the figure the email showed, so while the gate is on it EXCLUDES held lessons —
+the month's history does not record a missing signature nobody was asked for. The
+backlog is not stored anywhere; it is countable from `lesson_signoff` at any time.
+
+**The link is still not stored**, for the same reason it was not stored for the
+reminder ladder: it is rebuilt from `id` and the snapshotted fields by the one
+builder in `lesson-signoff.ts`. A stored link is a second copy of a thing that is
+already derivable, and the copy is what drifts — the admin approving one link while
+another is emailed is precisely the failure a review gate must not have.
+
+**`approved_by` has no foreign key.** It holds `auth.uid()`, and a reference to
+`auth.users` was considered and rejected: who released a child's form going out is
+a record that must outlive the approver's account. A plain reference would block
+that account's removal, and `on delete set null` would quietly erase the answer the
+column exists to keep.
 
 **`id` is the form's hidden `lessonId`.** The form has no time on it, so two
 lessons on one day with the same student, teacher, class and FI produce identical

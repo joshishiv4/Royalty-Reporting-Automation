@@ -104,6 +104,8 @@ through the SMTP settings above.
 | `JOTFORM_API_KEY`    | credential | yes       | Jotform → Settings → API. Phase 2 reads submissions with it (read-only use; a Read Access key is enough). Redacted from logs. Without it, signature detection and reminders report `skipped`  |
 | `JOTFORM_API_HOST`   | coordinate | no        | `api.jotform.com`; `eu-api.jotform.com` / `hipaa-api.jotform.com` for accounts on those servers                                                                                               |
 | `SIGNOFF_TIMEZONE`   | coordinate | no        | the studio's IANA timezone for month-end reminders; default `America/New_York` (empty means the default)                                                                                      |
+| `SIGNOFF_REQUIRE_APPROVAL` | coordinate | no | **the approval gate (task 044). ON unless explicitly `false` or `0`** — a deployment that has not been told about this setting holds rather than emails a family. While it is on, the sync writes the lesson and stops: nothing reaches a parent until an admin presses Send in the portal's approval queue. Setting it to `false` is the **only** thing needed to end the testing phase — no migration, because approval is a column and not a status value (`0086`). Empty means the default (an unset GitHub secret arrives as `""`), and a misspelling such as `no` or `off` is a **config error** rather than a quiet `false` |
+| `PORTAL_SERVICE_TOKEN` | credential | yes | **the shared secret between the portal and this service** (task 044). The portal reads the approval queue and asks for an immediate send over `/api/signoff-approval` with it; it is the portal's `SIGNOFF_SERVICE_TOKEN`. Server-side only at both ends and never in a browser. Unset = that route answers 401 and the portal's approvals page says it is not configured — the gate still holds, and approved lessons still go out on the hourly release pass, because the approval is recorded in the database and not over HTTP. Rotate by setting the new value **here first**, then in the portal: this route also accepts `SYNC_TRIGGER_TOKEN`, so an overlap is not needed |
 
 **The master form's field unique names are code, not config**: `student`, `date`,
 `teacherName`, `courseCode`, `fi`, and a **hidden** `lessonId` (`JOTFORM_FIELDS` in
@@ -928,6 +930,68 @@ select job_name, state, last_seen_at, last_clean_completion_at
 queue has drained. `last_clean_completion_at` moves **only** on a clean drain, so
 a stale value there with a recent `last_seen_at` means the job is running but has
 not finished cleanly in a while.
+
+---
+
+### The approval queue: what an admin does each day, and how the phase ends
+
+While `SIGNOFF_REQUIRE_APPROVAL` is on (§1, and it is ON unless explicitly
+`false`), **no sign-off form reaches a parent until a human releases it.** The
+sync still does everything else — it reads attendance, writes the lesson row,
+snapshots the names — and then stops. That is deliberate for the testing phase:
+the first emails to go to a family are ones somebody has read.
+
+**Each day, in the portal:**
+
+1. Sign in as an admin and open **Admin → Approvals**.
+2. Each row is one lesson: date and time in studio time, student, teacher, FI,
+   and the parent it would be emailed to. **Open the form link** — it is the
+   same prefilled link the parent will receive, not an approximation of it.
+3. If it looks right, press **Send**. The email goes out immediately and the row
+   leaves the queue.
+4. If it does not, fix the cause in WellnessLiving or the portal mapping and
+   leave it. It will be offered again on the next pass with the corrected
+   details; nothing has been emailed, so there is nothing to retract.
+
+Pressing Send records the approval in the database **and then** asks the sync
+service to deliver. If that second step fails — cold start, network blip — the
+lesson stays approved and the hourly `lesson_signoff_release` pass sends it.
+Nobody has to click twice, and no click is ever lost.
+
+**A backlog is visible, not silent.** The month-end email and the report sheet
+both carry an `Awaiting approval` count, shown even at zero while the gate is on,
+and the email's subject names it first when it is non-zero. If nobody has opened
+the queue for a week, the month-end email says so.
+
+**If the queue page says it is not configured**, `PORTAL_SERVICE_TOKEN` (here) or
+`SIGNOFF_SERVICE_URL` / `SIGNOFF_SERVICE_TOKEN` (portal) is unset — see §1. The
+gate still holds, and approvals already recorded still go out on the hourly pass:
+only the queue page and the immediate send are affected.
+
+**Ending the phase is one setting, and nothing else:**
+
+```bash
+vercel env rm SIGNOFF_REQUIRE_APPROVAL <env>
+vercel env add SIGNOFF_REQUIRE_APPROVAL <env>   # value: false
+```
+
+Then redeploy. From the next pass, lessons are emailed as they are read, which is
+exactly what task 042 did. **No migration is needed** — approval is a column and
+not a status value (`0086`), so held rows are already `pending` and the old path
+picks them up untouched. The approval columns stay, and keep their record of who
+released what during the phase.
+
+Two things to know before you flip it:
+
+- **Drain the queue first.** A lesson that is `pending` when the flag goes off is
+  sent on the next pass without anybody approving it. That is the intended
+  behaviour, not a bug — but it means the switch can send a batch, so clear the
+  queue (or accept the batch knowingly) rather than discovering it afterwards.
+- **An empty value is the default, which is ON.** `vercel env add` with a blank
+  prompt stores `""`, and `""` means "on" here. A misspelling (`no`, `off`) is a
+  config error that fails the run rather than a quiet `false`.
+
+To put the gate back, set it to `true` or remove the variable.
 
 ---
 
