@@ -103,3 +103,33 @@ describe('createLogger', () => {
     expect(Number.isNaN(Date.parse(String(time)))).toBe(false);
   });
 });
+
+describe('credentialValues - the mailbox passwords (4 Dec 2026)', () => {
+  // NEITHER WAS LISTED. The only thing keeping an app password out of a log
+  // line was smtp.ts returning `error.name` instead of `error.message` - a
+  // choice in one file, which the next caller to log a mailer error would
+  // undo. The studio mailbox added a second password, so the gap was closed.
+  it('scrubs both mailbox passwords from a log payload', () => {
+    const config = {
+      smtp: { password: 'operator-app-password' },
+      studioSmtp: { password: 'studio-app-password' },
+    } as unknown as Parameters<typeof credentialValues>[0];
+
+    const values = credentialValues(config);
+    expect(values).toContain('operator-app-password');
+    expect(values).toContain('studio-app-password');
+
+    const line = 'login failed for operator-app-password and studio-app-password';
+    expect(redact(line, values)).toBe(`login failed for ${REDACTED} and ${REDACTED}`);
+  });
+
+  // credentialValues runs on the ERROR path, where a config may be half-built
+  // precisely because building it is what failed. A scrubber that throws turns
+  // a diagnosable failure into an opaque crash - so the new fields are read
+  // optionally, like every other one.
+  it('does not throw on a config with no mailbox blocks at all', () => {
+    const config = {} as unknown as Parameters<typeof credentialValues>[0];
+    expect(() => credentialValues(config)).not.toThrow();
+    expect(credentialValues(config)).toEqual([]);
+  });
+});

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AppConfig, SignoffConfig } from '../config/schema.js';
-import { createSmtpClient, type SmtpClient } from '../notify/smtp.js';
+import { studioSmtpClient, type SmtpClient } from '../notify/smtp.js';
 import type { SupabaseClient } from '../supabase/client.js';
 import { WlClient } from '../wl/client.js';
 import { WL_PATHS } from '../wl/endpoint.js';
@@ -215,7 +215,7 @@ export function appointmentEventDepsFor(
   return {
     db,
     wl: new WlClient(config.wl, { env: config.env, timeoutMs: config.runtime.httpTimeoutMs }),
-    smtp: createSmtpClient(config.smtp),
+    smtp: studioSmtpClient(config),
     signoff: config.signoff,
     kBusiness: config.wl.kBusiness,
     lock: signoffJobLock(db, config.wl.kBusiness),

@@ -14,6 +14,7 @@ import {
 import {
   appEnvSchema,
   ConfigValidationError,
+  studioSmtpProblem,
   formatIssues,
   runtimeOptionsSchema,
   secretBundleSchema,
@@ -77,6 +78,11 @@ export async function loadConfig(input: LoadConfigInput = {}): Promise<AppConfig
     SMTP_PASSWORD: processEnv.SMTP_PASSWORD,
     SMTP_FROM: processEnv.SMTP_FROM,
     SMTP_TO: processEnv.SMTP_TO,
+    STUDIO_SMTP_HOST: processEnv.STUDIO_SMTP_HOST,
+    STUDIO_SMTP_PORT: processEnv.STUDIO_SMTP_PORT,
+    STUDIO_SMTP_USER: processEnv.STUDIO_SMTP_USER,
+    STUDIO_SMTP_PASSWORD: processEnv.STUDIO_SMTP_PASSWORD,
+    STUDIO_SMTP_FROM: processEnv.STUDIO_SMTP_FROM,
     SIGNOFF_TO: processEnv.SIGNOFF_TO,
     SIGNOFF_START_DATE: processEnv.SIGNOFF_START_DATE,
     SIGNOFF_CLASSES: processEnv.SIGNOFF_CLASSES,
@@ -99,6 +105,22 @@ export async function loadConfig(input: LoadConfigInput = {}): Promise<AppConfig
   });
   if (!runtime.success) {
     throw new ConfigValidationError(formatIssues(runtime.error));
+  }
+
+  // THE STUDIO MAILBOX IS ALL OR NONE, and a half refuses to start. Every other
+  // optional block here degrades safely; this one degrades into sending a
+  // parent's sign-off from the operator's address while reporting success,
+  // because Google rewrites a From it does not own rather than refusing it.
+  // See studioSmtpProblem() for why that failure is invisible from in here.
+  const studioProblem = studioSmtpProblem({
+    host: runtime.data.STUDIO_SMTP_HOST,
+    port: runtime.data.STUDIO_SMTP_PORT,
+    user: runtime.data.STUDIO_SMTP_USER,
+    password: runtime.data.STUDIO_SMTP_PASSWORD,
+    from: runtime.data.STUDIO_SMTP_FROM,
+  });
+  if (studioProblem !== null) {
+    throw new ConfigValidationError([studioProblem]);
   }
 
   const s = secrets.data;
@@ -145,6 +167,13 @@ export async function loadConfig(input: LoadConfigInput = {}): Promise<AppConfig
       password: runtime.data.SMTP_PASSWORD ?? '',
       from: runtime.data.SMTP_FROM ?? '',
       to: runtime.data.SMTP_TO,
+    }),
+    studioSmtp: Object.freeze({
+      host: runtime.data.STUDIO_SMTP_HOST ?? null,
+      port: runtime.data.STUDIO_SMTP_PORT ?? 587,
+      user: runtime.data.STUDIO_SMTP_USER ?? '',
+      password: runtime.data.STUDIO_SMTP_PASSWORD ?? '',
+      from: runtime.data.STUDIO_SMTP_FROM ?? '',
     }),
     signoff: Object.freeze({
       to: runtime.data.SIGNOFF_TO ?? null,

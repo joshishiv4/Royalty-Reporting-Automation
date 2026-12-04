@@ -42,7 +42,51 @@ export interface SmtpClient {
   send(envelope: MailEnvelope): Promise<MailResult>;
 }
 
-export function createSmtpClient(config: SmtpConfig): SmtpClient {
+/**
+ * Everything this module needs of a mailbox. `SmtpConfig` and
+ * `StudioSmtpConfig` both satisfy it; `to` is the caller's business, not the
+ * transport's, which is why the studio block has no `to` at all.
+ */
+export type MailboxConfig = Pick<SmtpConfig, 'host' | 'port' | 'user' | 'password' | 'from'>;
+
+/**
+ * The mailbox that parent- and studio-facing mail is sent from: the studio's
+ * own when it is configured, otherwise the operator's.
+ *
+ * ONE PLACE DECIDES. Every sign-off send - the form, its reminders, the
+ * month-end report, the missing-PDF notice - goes through here, so there is a
+ * single answer to "which mailbox sent that" rather than six call sites each
+ * reaching for a config block. The alert sweep deliberately does NOT: alerts are
+ * the operator's own mail and stay on the operator's connection.
+ *
+ * The fallback is what every deployment did before 4 Dec 2026, so applying this
+ * release before setting the studio variables changes nothing. A HALF-set block
+ * never reaches here - config refuses to start on one, because falling back
+ * while believing itself configured is the one failure Google makes invisible.
+ *
+ * THE CHOICE IS A SEPARATE, PURE FUNCTION because the client cannot be
+ * interrogated: a transport built from the studio mailbox and one built from the
+ * operator's are indistinguishable from outside, so a test asserting on the
+ * CLIENT passes whichever mailbox was picked. That is not a test. The decision
+ * is what gets asserted - found by mutation, which the first version survived.
+ */
+export function chooseStudioMailbox(config: {
+  readonly smtp: MailboxConfig;
+  readonly studioSmtp: MailboxConfig;
+}): MailboxConfig | null {
+  const mailbox = config.studioSmtp.host === null ? config.smtp : config.studioSmtp;
+  return mailbox.host === null ? null : mailbox;
+}
+
+export function studioSmtpClient(config: {
+  readonly smtp: MailboxConfig;
+  readonly studioSmtp: MailboxConfig;
+}): SmtpClient {
+  const mailbox = chooseStudioMailbox(config);
+  return mailbox === null ? nullSmtpClient() : createSmtpClient(mailbox);
+}
+
+export function createSmtpClient(config: MailboxConfig): SmtpClient {
   // The transport options are typed loosely upstream; casting through a
   // TransportOptions view keeps the field-shape check where we own it.
   const transporter = nodemailer.createTransport({

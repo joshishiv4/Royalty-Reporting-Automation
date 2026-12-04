@@ -1,7 +1,7 @@
 # Status and plan
 
-Last updated **3 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+Last updated **4 Dec 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -32,6 +32,52 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 **What is left is the calculation itself.** Everything above is input. The royalty
 number — the thing the project is named for — has not been written. See "Not
 started" below.
+
+### Two mailboxes: the studio's and the operator's, 4 Dec 2026 - written, variables not set
+
+Parent- and studio-facing mail now sends from the studio's own mailbox; the alert
+sweep keeps the operator's. Split by RECIPIENT, so there is one rule rather than
+a decision per email:
+
+| Mailbox          | Sends                                                                  |
+| ---------------- | ---------------------------------------------------------------------- |
+| `STUDIO_SMTP_*`  | the sign-off form, its reminders, the month-end report, the missing-PDF notice |
+| `SMTP_*`         | the alert sweep only                                                   |
+
+**Why a second connection and not a second `From`.** Google sends only as an
+address the authenticated account owns, and on a mismatch it **rewrites** the
+`From` to the authenticated user rather than refusing. A studio `From` on the
+operator's connection would have reached parents as a developer's personal
+address with nothing failing to say so. RUNBOOK already recorded this
+(`SMTP_FROM` "must equal `SMTP_USER` on Gmail; it rewrites any other sender") —
+the design follows what was already measured rather than rediscovering it.
+
+**A half-configured block refuses to start.** Every other optional block here
+degrades safely; this one degrades into exactly the invisible failure above, so
+`studioSmtpProblem()` makes all-five-or-none a startup error that names the
+missing variables. Empty strings count as unset, because an unset GitHub secret
+arrives as `""` and must not trip the refusal on a deployment that never
+configured any of it.
+
+**One place decides which mailbox**, `studioSmtpClient`, so "which mailbox sent
+that" has a single answer instead of six call sites each reaching for a config
+block. Unset, it falls back to the operator's mailbox — the pre-4-Dec behaviour —
+so applying this release before setting the variables changes nothing.
+
+**Found on the way: neither SMTP password was ever redacted.** `credentialValues`
+listed the WL, Supabase, GHL, Jotform and Drive credentials and no mailbox
+password. The only thing keeping an app password out of a log line was
+`smtp.ts` returning `error.name` instead of `error.message` — a choice in one
+file that the next caller to log a mailer error in full would have undone. Both
+passwords are now scrubbed before the logger fans out.
+
+**Not done, and it is yours:** `STUDIO_SMTP_*` has to be set in **Vercel and
+GitHub Actions secrets**, in one go. Vercel runs the instant send; the workflow
+runs the reminder ladder and both reports. A split sends one lesson's form and
+its +3-day reminder from different addresses to the same parent — the same class
+of split that let `SIGNOFF_REQUIRE_APPROVAL` be live on Vercel while the hourly
+run ignored it entirely. Until the block is set, everything sends from the
+operator's mailbox as before.
 
 ### The sign-off email is the studio's own text, 3 Dec 2026 - written, needs `0088` applied
 

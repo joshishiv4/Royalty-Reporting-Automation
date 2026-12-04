@@ -25,7 +25,14 @@ vi.mock('../src/sync/lesson-signoff-approval.js', () => ({
   releaseApprovedLesson: releaseMock,
 }));
 vi.mock('../src/supabase/client.js', () => ({ SupabaseClient: class {} }));
-vi.mock('../src/notify/smtp.js', () => ({ createSmtpClient: () => ({ send: vi.fn() }) }));
+// Both builders are stubbed. The route uses `studioSmtpClient` (4 Dec 2026), so
+// stubbing only `createSmtpClient` left the route calling undefined and every
+// test here answering 500 - which is why this mock names both rather than
+// whichever one the route happens to use today.
+vi.mock('../src/notify/smtp.js', () => ({
+  createSmtpClient: () => ({ send: vi.fn() }),
+  studioSmtpClient: () => ({ send: vi.fn() }),
+}));
 
 const TOKEN = 'portal-service-token-0000';
 const SYNC_TOKEN = 'sync-trigger-token-0000';

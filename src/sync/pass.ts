@@ -71,7 +71,7 @@ import { DriveClient } from '../google/drive.js';
 import { SheetsClient } from '../google/sheets.js';
 import { missingSheetSettings, runMonthReport } from './lesson-signoff-sheet.js';
 import { JotformClient } from '../jotform/client.js';
-import { createSmtpClient, type SmtpClient } from '../notify/smtp.js';
+import { studioSmtpClient, type SmtpClient } from '../notify/smtp.js';
 import { writeMembership } from './memberships.js';
 import { writePromotionList } from './promotions.js';
 import { writePurchaseList } from './purchases.js';
@@ -1079,7 +1079,7 @@ export function runLessonSignoffSyncPass(
       error: `lesson sign-off is not configured: ${missing.join(', ')} unset`,
     });
   }
-  const smtp = deps.smtp ?? createSmtpClient(config.smtp);
+  const smtp = deps.smtp ?? studioSmtpClient(config);
   return runPass(config, deps, {
     jobName: 'lesson_signoff_sync',
     workType: 'lesson_signoff',
@@ -1133,7 +1133,7 @@ export function runLessonSignoffReleasePass(
   if (missing.length > 0) {
     return Promise.resolve(notConfigured('lesson sign-off release', missing));
   }
-  const smtp = deps.smtp ?? createSmtpClient(config.smtp);
+  const smtp = deps.smtp ?? studioSmtpClient(config);
   return runPass(config, deps, {
     jobName: 'lesson_signoff_release',
     workType: 'lesson_signoff_release',
@@ -1243,7 +1243,7 @@ export function runLessonSignoffRemindPass(
   if (missing.length > 0) {
     return Promise.resolve(notConfigured('lesson sign-off reminders', missing));
   }
-  const smtp = deps.smtp ?? createSmtpClient(config.smtp);
+  const smtp = deps.smtp ?? studioSmtpClient(config);
   return runPass(config, deps, {
     jobName: 'lesson_signoff_remind',
     workType: 'lesson_signoff_reminder',
@@ -1306,7 +1306,7 @@ export function runLessonSignoffReportPass(
   if (missing.length > 0) {
     return Promise.resolve(notConfigured('lesson sign-off month report', missing));
   }
-  const smtp = deps.smtp ?? createSmtpClient(config.smtp);
+  const smtp = deps.smtp ?? studioSmtpClient(config);
   const d = config.signoff.drive;
   const sheetOn = missingSheetSettings(config).length === 0;
   const google = (): {
@@ -1395,7 +1395,7 @@ export function runLessonSignoffFilePass(
       },
       { timeoutMs: config.runtime.httpTimeoutMs },
     );
-  const smtp = deps.smtp ?? createSmtpClient(config.smtp);
+  const smtp = deps.smtp ?? studioSmtpClient(config);
   return runPass(config, deps, {
     jobName: 'lesson_signoff_file',
     workType: 'lesson_signoff_file',

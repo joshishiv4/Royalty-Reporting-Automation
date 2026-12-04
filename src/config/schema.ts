@@ -293,6 +293,32 @@ export const runtimeOptionsSchema = z.object({
    */
   SMTP_TO: z.string().trim().default('shiv.joshi@aliansoftware.net'),
 
+  // --- The studio's own mailbox (4 Dec 2026) --------------------------------
+  //
+  // A SECOND MAILBOX, NOT A SECOND From. Google sends only as an address the
+  // authenticated account owns, and its behaviour on a mismatch is to REWRITE
+  // the From to the authenticated user rather than to reject the message. So a
+  // studio From on the existing connection would not fail - it would quietly
+  // arrive from the operator's address, in a parent's inbox, looking correct
+  // from this side. The studio mailbox therefore authenticates as itself.
+  //
+  // ALL OPTIONAL, AND JUDGED TOGETHER. Unset, the studio sends fall back to the
+  // operator's connection, which is what every deployment did before this
+  // existed. PARTIALLY set is an error, not a fallback: see studioSmtpProblem().
+  STUDIO_SMTP_HOST: optionalText,
+  STUDIO_SMTP_PORT: z
+    .string()
+    .trim()
+    .regex(/^\d+$/, 'STUDIO_SMTP_PORT must be a whole number')
+    .transform((v) => Number.parseInt(v, 10))
+    .refine((v) => v > 0 && v < 65_536, { message: 'STUDIO_SMTP_PORT is out of range' })
+    .optional(),
+  STUDIO_SMTP_USER: optionalText,
+  STUDIO_SMTP_PASSWORD: optionalText,
+  STUDIO_SMTP_FROM: optionalText.refine((v) => v === undefined || /^[^\s@]+@[^\s@]+$/.test(v), {
+    message: 'STUDIO_SMTP_FROM must be an email address',
+  }),
+
   // --- Lesson sign-off (task 038) ------------------------------------------
   // All optional: until SIGNOFF_TO, SIGNOFF_START_DATE, JOTFORM_FORM_HOST and
   // JOTFORM_FORM_ID are all set (and SMTP is on), lesson_signoff_sync creates
@@ -478,6 +504,30 @@ export interface SmtpConfig {
 }
 
 /**
+ * The studio's own mailbox, for mail a FAMILY or the studio reads: the sign-off
+ * form, its reminders, the month-end report, and the missing-PDF notice. The
+ * operator's `smtp` block keeps the alert sweep.
+ *
+ * WHY A WHOLE SECOND CONNECTION and not just another From: Google sends only as
+ * an address the authenticated account owns, and on a mismatch it REWRITES the
+ * From to the authenticated user instead of refusing. A studio From on the
+ * operator's connection would therefore reach parents looking like the
+ * operator's personal address, with nothing failing to say so.
+ *
+ * `host` null means not configured, and the studio sends fall back to `smtp` -
+ * which is what every deployment did before 4 Dec 2026. There is no `to`: this
+ * block only ever SENDS. Who receives is `SIGNOFF_TO` and the mapped parent,
+ * unchanged.
+ */
+export interface StudioSmtpConfig {
+  readonly host: string | null;
+  readonly port: number;
+  readonly user: string;
+  readonly password: string;
+  readonly from: string;
+}
+
+/**
  * Lesson sign-off settings (task 038). Null fields are unset; the pass checks
  * them together and reports which are missing rather than half-running.
  */
@@ -577,7 +627,55 @@ export interface AppConfig {
   readonly runtime: RuntimeConfig;
   readonly sync: SyncConfig;
   readonly smtp: SmtpConfig;
+  /** The studio mailbox, for parent- and studio-facing mail. */
+  readonly studioSmtp: StudioSmtpConfig;
   readonly signoff: SignoffConfig;
+}
+
+/**
+ * What is wrong with the studio mailbox's settings, or null if nothing is.
+ *
+ * ALL OR NOTHING, AND A HALF IS AN ERROR. Every other optional block in this
+ * project degrades: unset SMTP means no mail, unset sign-off settings mean the
+ * pass creates nothing and says which are missing. This one must not degrade
+ * the same way, because the thing it degrades INTO is wrong in a way nobody can
+ * see from here.
+ *
+ * Suppose STUDIO_SMTP_FROM is set and STUDIO_SMTP_PASSWORD is not. Falling back
+ * to the operator's connection would send a parent's sign-off from the
+ * operator's address while the deployment believed it was configured as the
+ * studio - and Google, asked to send as an address the connection does not own,
+ * rewrites rather than refuses, so no error ever appears. The mail is wrong and
+ * everything reports success.
+ *
+ * So: all five unset is "not configured", use the operator's mailbox. All five
+ * set is "configured", use the studio's. Anything between is a configuration
+ * error, named field by field, and the process refuses to start.
+ */
+export function studioSmtpProblem(values: {
+  readonly host?: string | undefined;
+  readonly port?: number | undefined;
+  readonly user?: string | undefined;
+  readonly password?: string | undefined;
+  readonly from?: string | undefined;
+}): string | null {
+  const present: string[] = [];
+  const missing: string[] = [];
+  for (const [name, value] of [
+    ['STUDIO_SMTP_HOST', values.host],
+    ['STUDIO_SMTP_PORT', values.port],
+    ['STUDIO_SMTP_USER', values.user],
+    ['STUDIO_SMTP_PASSWORD', values.password],
+    ['STUDIO_SMTP_FROM', values.from],
+  ] as const) {
+    (value === undefined ? missing : present).push(name);
+  }
+  if (present.length === 0 || missing.length === 0) return null;
+  return (
+    `the studio mailbox is half configured: ${present.join(', ')} set, ` +
+    `${missing.join(', ')} not. Set all five or none - a partial block would send ` +
+    `parent mail from the operator's address while appearing configured`
+  );
 }
 
 /** Thrown when resolved values are present but invalid. Never echoes a value. */
