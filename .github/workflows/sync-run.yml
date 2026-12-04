@@ -72,6 +72,11 @@ jobs:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           SMTP_FROM: ${{ secrets.SMTP_FROM }}
           SMTP_TO: ${{ secrets.SMTP_TO }}
+          STUDIO_SMTP_HOST: ${{ secrets.STUDIO_SMTP_HOST }}
+          STUDIO_SMTP_PORT: ${{ secrets.STUDIO_SMTP_PORT }}
+          STUDIO_SMTP_USER: ${{ secrets.STUDIO_SMTP_USER }}
+          STUDIO_SMTP_PASSWORD: ${{ secrets.STUDIO_SMTP_PASSWORD }}
+          STUDIO_SMTP_FROM: ${{ secrets.STUDIO_SMTP_FROM }}
           # Lesson sign-off (task 038). Unset secrets arrive as "", which the
           # config treats as unset: the pass reports 'skipped', the sync runs on.
           SIGNOFF_TO: ${{ secrets.SIGNOFF_TO }}

@@ -290,3 +290,90 @@ describe('SIGNOFF_ALLOW_TEST_RECIPIENT - the chosen recipient (task 045)', () =>
     }
   });
 });
+
+describe('STUDIO_SMTP_* - the studio mailbox (4 Dec 2026)', () => {
+  const STUDIO = {
+    STUDIO_SMTP_HOST: 'smtp.studio.test',
+    STUDIO_SMTP_PORT: '587',
+    STUDIO_SMTP_USER: 'studio@studio.test',
+    STUDIO_SMTP_PASSWORD: 'studio-app-password',
+    STUDIO_SMTP_FROM: 'studio@studio.test',
+  };
+
+  it('is unconfigured by default, which means fall back to the operator mailbox', async () => {
+    const config = await loadConfig({
+      processEnv: { APP_ENV: 'dev' },
+      provider: new FakeProvider(),
+    });
+    expect(config.studioSmtp.host).toBeNull();
+  });
+
+  // Also proves all five are MAPPED in config/index.ts. A variable declared in
+  // the schema and never forwarded reads as unset forever, which looks exactly
+  // like "not configured yet" - and has shipped twice in this project already
+  // (SIGNOFF_REQUIRE_APPROVAL, SIGNOFF_ALLOW_TEST_RECIPIENT).
+  it('reads all five through to the config object', async () => {
+    const config = await loadConfig({
+      processEnv: { APP_ENV: 'dev', ...STUDIO },
+      provider: new FakeProvider(),
+    });
+    expect(config.studioSmtp).toEqual({
+      host: 'smtp.studio.test',
+      port: 587,
+      user: 'studio@studio.test',
+      password: 'studio-app-password',
+      from: 'studio@studio.test',
+    });
+  });
+
+  // THE CASE GOOGLE MAKES INVISIBLE. Set the From and forget the credentials,
+  // and a fallback would send a parent's sign-off from the operator's address
+  // while the deployment believed it was the studio - with Google rewriting
+  // rather than refusing, so nothing fails. Refusing to start is the only
+  // honest answer.
+  it('refuses to start when the block is half set, naming what is missing', async () => {
+    await expect(
+      loadConfig({
+        processEnv: { APP_ENV: 'dev', STUDIO_SMTP_FROM: 'studio@studio.test' },
+        provider: new FakeProvider(),
+      }),
+    ).rejects.toThrow(/STUDIO_SMTP_PASSWORD/);
+  });
+
+  it('refuses on any one missing field, not just the obvious ones', async () => {
+    for (const key of Object.keys(STUDIO)) {
+      const partial: Record<string, string> = { APP_ENV: 'dev', ...STUDIO };
+      delete partial[key];
+      await expect(
+        loadConfig({ processEnv: partial, provider: new FakeProvider() }),
+        key,
+      ).rejects.toThrow(new RegExp(key));
+    }
+  });
+
+  it('rejects a From that is not an email address', async () => {
+    await expect(
+      loadConfig({
+        processEnv: { APP_ENV: 'dev', ...STUDIO, STUDIO_SMTP_FROM: 'not-an-address' },
+        provider: new FakeProvider(),
+      }),
+    ).rejects.toThrow(/STUDIO_SMTP_FROM/);
+  });
+
+  // Empty is unset, as everywhere else here: an unset GitHub secret arrives as
+  // "" rather than as absent, so "" must not count as "set" and trip the
+  // half-configured refusal on a deployment that never configured any of it.
+  it('treats empty strings as unset, so unset secrets do not look half set', async () => {
+    const config = await loadConfig({
+      processEnv: {
+        APP_ENV: 'dev',
+        STUDIO_SMTP_HOST: '',
+        STUDIO_SMTP_USER: '',
+        STUDIO_SMTP_PASSWORD: '',
+        STUDIO_SMTP_FROM: '',
+      },
+      provider: new FakeProvider(),
+    });
+    expect(config.studioSmtp.host).toBeNull();
+  });
+});

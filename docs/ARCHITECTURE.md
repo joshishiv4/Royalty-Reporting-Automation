@@ -229,8 +229,8 @@ same functions. Nothing lives only in an entry point.
 | Question                                                              | File                                                              |
 | --------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | Dead-letter digest builder — turns queue rows into plain-English text | [`src/notify/failure-digest.ts`](../src/notify/failure-digest.ts) |
-| SMTP client wrapper — never throws, no-ops when SMTP is unset         | [`src/notify/smtp.ts`](../src/notify/smtp.ts)                     |
-| Orchestration: read dead items, build digest, send via SMTP           | [`src/notify/index.ts`](../src/notify/index.ts)                   |
+| SMTP client wrapper — never throws, no-ops when SMTP is unset; picks the studio or operator mailbox (`studioSmtpClient`), and builds the one escaped anchor the sign-off email needs (`htmlEmail`/`htmlLink`) | [`src/notify/smtp.ts`](../src/notify/smtp.ts)                     |
+| Orchestration: read dead items, build digest, send via the OPERATOR mailbox (alerts stay the operator's mail) | [`src/notify/index.ts`](../src/notify/index.ts)                   |
 
 Notifications are OFF by default: when `SMTP_HOST` is unset, the digest still
 builds and its verdict is returned in the sync response for the log to record,

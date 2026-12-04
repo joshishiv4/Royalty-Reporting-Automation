@@ -21,6 +21,14 @@ export function credentialValues(config: AppConfig): string[] {
     config.signoff?.drive?.clientId ?? undefined,
     config.signoff?.drive?.clientSecret ?? undefined,
     config.signoff?.drive?.refreshToken ?? undefined,
+    // BOTH MAILBOX PASSWORDS (4 Dec 2026). Neither was listed here before, and
+    // the only thing standing between an app password and a log line was
+    // smtp.ts returning `error.name` instead of `error.message` - a choice made
+    // in one file, which the next caller to log a mailer error would undo. The
+    // studio mailbox added a second password, so the gap was worth closing
+    // rather than widening.
+    config.smtp?.password,
+    config.studioSmtp?.password,
   ].filter((v): v is string => typeof v === 'string' && v.length > 0);
 }
 
