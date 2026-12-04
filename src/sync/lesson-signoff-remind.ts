@@ -314,12 +314,17 @@ export async function processReminder(
   // which is worse than the problem the override solves. The mapping is not
   // consulted at all here: whoever received the form is who is being chased.
   let to: string;
+  // The greeting comes with the address, from the same mapping read. An
+  // overridden send has no mapping read at all, so its reminder opens "Hello," -
+  // correct, since the recipient is a tester and not the parent.
+  let firstName: string | null = null;
   if (row.sent_to !== null) {
     to = row.sent_to;
   } else {
     const recipient = chooseRecipient(row.uid === null ? null : await parentMapping(db, row.uid));
     if ('skip' in recipient) return { kind: 'no-parent' };
     to = recipient.email;
+    firstName = recipient.firstName;
   }
 
   const first = signoffEmail({
@@ -327,11 +332,14 @@ export async function processReminder(
     lessonTime: formatLessonTime(row.dtl_start_local) ?? '',
     kVisit: row.k_visit,
     url: buildPrefillUrl(signoff, fields),
+    firstName,
+    prefix: 'REMINDER - this lesson is still waiting for a signature.',
   });
   const result = await smtp.send({
     to,
     subject: `Reminder ${String(due)} of ${String(total)}: ${first.subject}`,
-    text: `REMINDER - this lesson is still waiting for a signature.\n\n${first.text}`,
+    text: first.text,
+    html: first.html,
   });
   if (!result.ok) return { kind: 'send-failed', detail: result.detail ?? 'unknown error' };
 

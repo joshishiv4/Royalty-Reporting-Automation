@@ -80,6 +80,7 @@ const MAPPED: ParentMapping = {
   parent_uid: 'par',
   relationship_type: 'parent',
   parent_email: 'parent@example.test',
+  parent_first_name: 'Ryan',
   can_sign: true,
 };
 
@@ -192,8 +193,7 @@ describe('releaseApprovedLesson - the send', () => {
 
     expect(sent).toHaveLength(1);
     expect(sent[0]?.to).toBe('parent@example.test');
-    expect(sent[0]?.text).toContain('Date: Tuesday, November 24, 2026');
-    expect(sent[0]?.text).toContain('Time: 5:30 PM');
+    expect(sent[0]?.text).toContain("Test Student's lesson on Tuesday, November 24, 2026");
     // THE SAME LINK the admin approved, because it is built from the row's own
     // id by the same builder the first send uses - not rebuilt from anything
     // the queue or the portal passed along.
@@ -355,7 +355,7 @@ describe('releaseApprovedLesson - the chosen recipient (task 045)', () => {
     expect(sent[0]?.to).toBe('tester@example.test');
     // Nothing else moved. That is the point of running the real flow: the
     // tester receives the message the parent would have received.
-    expect(sent[0]?.text).toContain('Date: Tuesday, November 24, 2026');
+    expect(sent[0]?.text).toContain("Test Student's lesson on Tuesday, November 24, 2026");
     expect(sent[0]?.text).toContain(`&fi=ISS&lessonId=${LESSON_ID}`);
   });
 

@@ -147,11 +147,15 @@ export async function releaseApprovedLesson(
   const fields = fieldsOf(row);
   if (fields === null) return { kind: 'missing-detail' };
 
+  // The greeting names the PARENT even when `sent_to` redirects the delivery:
+  // task 045's whole point is that a test send is the real email, with only the
+  // destination changed. A tester wants to read what the family would read.
   const mail = signoffEmail({
     ...fields,
     lessonTime: formatLessonTime(row.dtl_start_local) ?? '',
     kVisit: row.k_visit,
     url: buildPrefillUrl(signoff, fields),
+    firstName: recipient.firstName,
   });
   // WHERE IT GOES. `sent_to` is set only when an admin chose an address at
   // approval time (0087); the parent is STILL resolved above in that case,
@@ -164,6 +168,7 @@ export async function releaseApprovedLesson(
     to: row.sent_to ?? recipient.email,
     subject: mail.subject,
     text: mail.text,
+    html: mail.html,
   });
   if (!result.ok) return { kind: 'send-failed', detail: result.detail ?? 'unknown error' };
 
