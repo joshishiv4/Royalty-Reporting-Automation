@@ -64,13 +64,35 @@ the digest still builds and is returned in the sync response, but no mail is sen
 | `SMTP_PASSWORD` | credential | yes       | Google App Password — see §4e                                 |
 | `SMTP_FROM`     | coordinate | no        | must equal `SMTP_USER` on Gmail; it rewrites any other sender |
 | `SMTP_TO`       | coordinate | no        | recipient; defaults in `schema.ts`, no env needed             |
+| `STUDIO_SMTP_HOST`     | coordinate | no  | the studio mailbox's provider — see §4k                 |
+| `STUDIO_SMTP_PORT`     | coordinate | no  | 587 for STARTTLS, 465 for implicit TLS                  |
+| `STUDIO_SMTP_USER`     | coordinate | no  | the studio mailbox that authenticates                   |
+| `STUDIO_SMTP_PASSWORD` | credential | yes | the studio account's App Password — see §4k             |
+| `STUDIO_SMTP_FROM`     | coordinate | no  | must equal `STUDIO_SMTP_USER`; Google rewrites any other |
 
-> `SMTP_PASSWORD` is a credential but is **not** in `CREDENTIAL_KEYS`, because that list is
-> typed against the secrets bundle and this value does not come from there. It is not
-> redacted by key name — the protection is that
-> [`src/notify/smtp.ts`](../src/notify/smtp.ts) reports `error.name` and never the message,
-> so a failed login cannot carry the password into a log. Anything that formats an SMTP error
-> in full would break that, which is why nothing does.
+**Which mail comes from which mailbox** (4 Dec 2026). Two mailboxes, because Google sends
+only as an address the authenticated account owns — and on a mismatch it **rewrites** the
+`From` to the authenticated user rather than refusing, so a wrong sender never shows up as
+an error.
+
+| Mailbox            | Sends                                                                  |
+| ------------------ | ---------------------------------------------------------------------- |
+| `STUDIO_SMTP_*`    | the sign-off form, its reminders, the month-end report, the missing-PDF notice — everything a family or the studio reads |
+| `SMTP_*`           | the alert sweep only: failed runs, overdue jobs, parked work           |
+
+**All five `STUDIO_SMTP_*` or none.** Unset, those sends fall back to `SMTP_*`, which is
+what every deployment did before this existed. **Partially set and the process refuses to
+start**, naming what is missing — because falling back while believing itself configured is
+exactly the failure Google makes invisible: a parent's sign-off arrives from the operator's
+personal address and nothing anywhere reports a problem.
+
+> `SMTP_PASSWORD` and `STUDIO_SMTP_PASSWORD` are credentials but are **not** in
+> `CREDENTIAL_KEYS`, because that list is typed against the secrets bundle and these values
+> do not come from there. They are now in `credentialValues()`, so a log payload containing
+> either is scrubbed before the logger fans out (added 4 Dec 2026 — before that the only
+> protection was that [`src/notify/smtp.ts`](../src/notify/smtp.ts) reports `error.name` and
+> never the message, a choice in one file that the next caller to log a mailer error in full
+> would have undone).
 
 The four marked **credential** are also the four in `CREDENTIAL_KEYS` — they are redacted
 from every log line and are the ones the rotation procedures below apply to.
@@ -507,10 +529,6 @@ precondition for App Passwords existing.
 An App Password grants **full access to the Google account**, not merely SMTP. Treat an
 exposed one exactly as §5 describes, and note that revoking is instant and free — when in
 doubt, revoke and re-issue rather than reasoning about whether the exposure mattered.
-
-Schedule: every 90 days, and immediately if it appeared in a log, a ticket, a screen share
-or a screenshot.
-
 ### 4f. Supabase Auth SMTP — a separate credential from §4e, and portal sign-in needs it
 
 **This is not the sync service's SMTP.** §4e is the dead-letter notifier, which this repo
@@ -602,6 +620,28 @@ retries non-2xx for up to 3 days and the hourly sync covers the lessons regardle
    value, no trailing newline → redeploy.
 3. Verify: mark a lesson attended; Vercel's log shows `wl_webhook_received`, and
    `/api/wellnessliving-webhook` answers 200, not 401.
+
+### 4k. `STUDIO_SMTP_PASSWORD`
+
+The same kind of credential as §4e, on a **different Google account** — the studio's mailbox,
+not the operator's. Follow §4e's five steps against that account, with two differences:
+
+- The variable goes in **three** places, not two: Vercel
+  (`vercel env add STUDIO_SMTP_PASSWORD production,preview`), **GitHub Actions secrets**, and
+  any local `.env`. Vercel runs the instant send; the workflow runs the reminder ladder and
+  both reports. A split between them sends one lesson's form and its +3-day reminder from
+  **different addresses, to the same parent**.
+- Rotating it is not optional-at-leisure. While it is wrong, Google authenticates as nobody
+  and the send fails — unlike a wrong `STUDIO_SMTP_FROM`, which succeeds with the wrong
+  sender. A failed send is the better failure; do not "fix" it by clearing the block, because
+  that silently reverts every parent email to the operator's address.
+
+**Setting the block up for the first time:** add all five variables in one go. Adding them
+one at a time means every deployment in between refuses to start, which is the guard working
+and not a fault — but it is a self-inflicted outage if done on a live project.
+
+Schedule: every 90 days, and immediately if it appeared in a log, a ticket, a screen share
+or a screenshot.
 
 ## 5. If a credential leaks
 

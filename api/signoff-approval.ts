@@ -1,7 +1,7 @@
 import { ConfigValidationError, loadConfig } from '../src/config/index.js';
 import { isAuthorizedByAny } from '../src/http/bearer.js';
 import type { HttpRequest, HttpResponse } from '../src/http/types.js';
-import { createSmtpClient } from '../src/notify/smtp.js';
+import { studioSmtpClient } from '../src/notify/smtp.js';
 import { MissingSecretsError, SecretsProviderError } from '../src/secrets/types.js';
 import { SupabaseClient } from '../src/supabase/client.js';
 import { awaitingApproval, releaseApprovedLesson } from '../src/sync/lesson-signoff-approval.js';
@@ -142,7 +142,7 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
       return;
     }
 
-    const smtp = createSmtpClient(config.smtp);
+    const smtp = studioSmtpClient(config);
     const result = await releaseApprovedLesson(
       db,
       smtp,
