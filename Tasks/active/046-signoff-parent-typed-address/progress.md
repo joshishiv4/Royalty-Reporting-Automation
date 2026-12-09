@@ -11,22 +11,31 @@
       comment of its own.
 - [x] Migration `0089` — the typed name columns, the boundary constraint, and the
       three name-resolving functions.
-- [ ] Portal: a typed-address option on the Link-parent flow, one-of-two enforced
-      client-side.
-- [ ] Portal: the stale-copy warning, and the mapping kind visible in the list.
-- [ ] Verify the roster badge turns **Ready** for a typed row.
-- [ ] Verify one typed-address student end to end: form sent, `Hello,` greeting,
-      reminder follows the same address.
-- [ ] Extend `supabase/checks/student_parent_isolation.sql` with a typed-address row.
-- [ ] Mutation-test every new guarantee.
-- [ ] Docs: SIGNOFF-ADMIN-GUIDE (Part A step 4 contradicts this today),
-      SIGNOFF-QUICK-START, DATA-MODEL, STATUS (+ date).
+- [x] Portal: a typed-address option on the Link-parent flow, one-of-two enforced
+      client-side and refused again at the route, sharing one validator.
+- [x] Portal: the stale-copy warning, and the mapping kind visible in the list.
+- [ ] Verify the roster badge turns **Ready** for a typed row. Needs `0089` applied.
+- [ ] Verify one typed-address student end to end: form sent, greeted by the typed
+      name, reminder follows the same address. Needs `0089` applied and the portal
+      deployed.
+- [x] Extend `supabase/checks/student_parent_isolation.sql` with a typed-address row.
+      Four fixtures, isolation split by kind, and a section H for the name.
+- [x] Mutation-test every new guarantee. Eight mutations on the validator and the
+      receipt, all eight red, file restored.
+- [x] Docs: DATA-MODEL (both `student_parent` sections), ARCHITECTURE (migration
+      table + the checks row), STATUS (+ date). SIGNOFF-ADMIN-GUIDE and
+      SIGNOFF-QUICK-START **no longer exist** — see the log.
 
 ## Last step
 
-`0089` written and the royalty-repo docs updated with it (9 Dec 2026). The portal
-half — the lib validator, the save route, the panel and its tests — is next, in
-`D:spin-dj-pathways`. Nothing is applied to any database yet.
+Both halves written and committed on `features/HRRAFEBAV-187` in both
+repositories (9 Dec 2026). `npm run verify` passes in each — 1,294 tests here,
+118 in the portal's mapping suite plus a clean build.
+
+**Nothing has touched a database.** `0089` has never been executed, so every SQL
+assertion in this task is unverified: the migration's own guards, the extended
+isolation check, and whether the three replaced functions even parse. That is
+the next step and it needs somebody's go-ahead, not more code.
 
 ## Blockers
 
@@ -56,3 +65,20 @@ half — the lib validator, the save route, the panel and its tests — is next,
   and `SIGNOFF-QUICK-START` are named in the acceptance criteria but **no longer
   exist in the repo** — they were uncommitted and have been discarded since this
   task was written. Flagged rather than recreated.
+
+### 2026-12-09 (portal half)
+- Portal: `readyTypedParent` / `typedAddressProblem` / `typedParentReceipt` in
+  `app/lib/signoff-mapping.ts`, shared with the route so a hand-rolled request
+  cannot store what the panel would refuse. The validator is deliberately loose —
+  shape, never content — and a test pins the `gmial.com` case so tightening it
+  later is a decision rather than a tidy-up.
+- The panel offers the typed path from the "Nobody matched" dead end and from a
+  standing link, since an admin working down a list of addresses already knows WL
+  has no profile for those people. One flag drives it, so no reachable screen has
+  both a chosen WL client and a typed address.
+- `SIGNOFF-ADMIN-GUIDE.md` and `SIGNOFF-QUICK-START.md` are named in the
+  acceptance criteria and **are not in the repository** — they were uncommitted
+  when this task was written and have since been discarded. Not recreated: that
+  is a separate decision about whether the studio wants those guides at all.
+- Noted in passing, not fixed: the portal's `npm run lint` script calls
+  `next lint`, which Next 16 removed. Unrelated to this task.
