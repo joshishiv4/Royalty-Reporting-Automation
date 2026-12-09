@@ -10,6 +10,14 @@
 -- cannot read parent addresses" for the wrong reason if there were no rows to
 -- read. The mapping has to exist for the zero to mean anything.
 --
+-- EXTENDED BY 0089 (task 046). A typed-address mapping - a parent with no WL
+-- client profile - is the one row that carries a name and an address of its own
+-- rather than resolving both from `public.person`, so it is the row whose leak
+-- costs the most and the row most likely to be forgotten by a policy written
+-- with the WL case in mind. Sections A-D therefore assert over BOTH kinds, and
+-- section H proves the typed name reaches the greeting and cannot sit beside a
+-- parent_uid.
+--
 -- WHY THIS TABLE GETS ITS OWN PROOF. app.student_parent holds a client's name
 -- and email beside a minor's. Everything else in `app` is a student's own
 -- coursework; this is the one table where a leak reaches a third party who never
@@ -23,7 +31,7 @@
 --
 --     drop policy student_parent_admin_select on app.student_parent;
 --
--- turns D1 red ("admin sees 1 mapping") and leaves A1/B1/C1 green, because those
+-- turns D1 red ("admin sees 4 mappings") and leaves A1/B1/C1 green, because those
 -- assert zero and dropping a policy only ever removes rows. The sharper mutation
 -- is the one that matters:
 --
@@ -64,6 +72,30 @@ insert into app.student_parent (uid, parent_uid, relationship_type, mapped_by)
 values ('zz-test-student', 'zz-test-parent', 'parent',
         'aaaaaaaa-0000-0000-0000-000000000003');
 
+-- A SECOND RELATIONSHIP FOR THE SAME STUDENT, TYPED (0089). Not the recipient:
+-- the WL parent above already holds the flag and 0083's trigger never moves one.
+insert into app.student_parent
+       (uid, parent_email, parent_first_name, parent_last_name, relationship_type, mapped_by)
+values ('zz-test-student', 'typed@example.test', 'Typed', 'Guardian', 'guardian',
+        'aaaaaaaa-0000-0000-0000-000000000003');
+
+-- A SECOND STUDENT WHOSE ONLY PARENT IS TYPED, so the typed row is the one that
+-- receives and the greeting has nowhere else to get a name from. Two mappings:
+-- one named, one not, because NULL and '' are the two ways a name can be absent
+-- and 0089 exists partly to stop the second reaching the portal.
+insert into public.person (uid, k_business, first_name, last_name, email)
+values ('zz-test-student-2', 'test-biz', 'Testy', 'Student2', 'student2@example.test');
+
+insert into app.student_parent
+       (uid, parent_email, parent_first_name, parent_last_name, relationship_type, mapped_by)
+values ('zz-test-student-2', 'typed2@example.test', 'Tara', 'Deegan', 'parent',
+        'aaaaaaaa-0000-0000-0000-000000000003');
+
+insert into app.student_parent
+       (uid, parent_email, relationship_type, mapped_by)
+values ('zz-test-student-2', 'nameless@example.test', 'guardian',
+        'aaaaaaaa-0000-0000-0000-000000000003');
+
 -- -----------------------------------------------------------------------------
 -- A. The student the mapping is ABOUT reads nothing.
 --
@@ -80,6 +112,12 @@ select 'A1 student sees 0 mappings' as check,
        count(*) = 0 as pass
   from app.student_parent;
 
+select 'A2 student sees 0 typed addresses' as check,
+       count(*) as actual, 0 as expected,
+       count(*) = 0 as pass
+  from app.student_parent
+ where parent_uid is null;
+
 -- -----------------------------------------------------------------------------
 -- B. A teacher reads nothing - including for a student they teach.
 -- -----------------------------------------------------------------------------
@@ -89,6 +127,12 @@ select 'B1 teacher sees 0 mappings' as check,
        count(*) as actual, 0 as expected,
        count(*) = 0 as pass
   from app.student_parent;
+
+select 'B2 teacher sees 0 typed addresses' as check,
+       count(*) as actual, 0 as expected,
+       count(*) = 0 as pass
+  from app.student_parent
+ where parent_uid is null;
 
 -- -----------------------------------------------------------------------------
 -- C. An anonymous caller reads nothing.
@@ -101,6 +145,12 @@ select 'C1 anon sees 0 mappings' as check,
        count(*) = 0 as pass
   from app.student_parent;
 
+select 'C2 anon sees 0 typed addresses' as check,
+       count(*) as actual, 0 as expected,
+       count(*) = 0 as pass
+  from app.student_parent
+ where parent_uid is null;
+
 -- -----------------------------------------------------------------------------
 -- D. The admin reads it. Without this the file passes by having no readable
 --    rows at all, which is the failure mode described in the header.
@@ -108,10 +158,18 @@ select 'C1 anon sees 0 mappings' as check,
 set local role authenticated;
 set local request.jwt.claims = '{"sub": "cccccccc-1111-1111-1111-111111111111"}';
 
-select 'D1 admin sees 1 mapping' as check,
-       count(*) as actual, 1 as expected,
-       count(*) = 1 as pass
+select 'D1 admin sees 4 mappings' as check,
+       count(*) as actual, 4 as expected,
+       count(*) = 4 as pass
   from app.student_parent;
+
+-- SPLIT BY KIND, so a policy that happened to cover only WL-identified parents
+-- could not pass D1 on the strength of the others.
+select 'D3 admin sees 3 typed mappings' as check,
+       count(*) as actual, 3 as expected,
+       count(*) = 3 as pass
+  from app.student_parent
+ where parent_uid is null;
 
 select 'D2 admin is recognised' as check,
        app.current_is_admin()::text as actual, 'true' as expected,
@@ -175,5 +233,64 @@ select 'G5 RLS still on, four policies' as check,
        (select relrowsecurity from pg_class where oid = 'app.student_parent'::regclass)
        and (select count(*) from pg_policies
              where schemaname = 'app' and tablename = 'student_parent') = 4 as pass;
+
+-- -----------------------------------------------------------------------------
+-- H. The typed parent's own name (0089, task 046).
+--
+-- WHY HERE AND NOT ONLY IN THE MIGRATION. 0089's trailing guards run once, on
+-- the day it is applied, and cannot exercise the resolution against data - there
+-- are no typed mappings on that day by construction. This file creates them.
+-- -----------------------------------------------------------------------------
+set local role authenticated;
+set local request.jwt.claims = '{"sub": "cccccccc-1111-1111-1111-111111111111"}';
+
+-- The panel's list shows the typed name, where before 0089 it had none to show.
+select 'H1 typed name reaches the panel' as check,
+       coalesce(r.parent_name, '(null)') as actual, 'Tara Deegan' as expected,
+       r.parent_name = 'Tara Deegan' as pass
+  from public.signoff_student_relations('zz-test-student-2') r
+ where r.parent_email = 'typed2@example.test';
+
+-- AND A NAMELESS ONE IS NULL, NOT ''. The concatenation these functions build
+-- the name with returns the empty string for a row with neither part, which the
+-- portal rendered as a blank where it meant "nobody told us".
+select 'H2 a nameless typed parent is NULL' as check,
+       coalesce(r.parent_name, '(null)') as actual, '(null)' as expected,
+       r.parent_name is null as pass
+  from public.signoff_student_relations('zz-test-student-2') r
+ where r.parent_email = 'nameless@example.test';
+
+-- The greeting. This is what the studio asked for: a typed parent greeted by
+-- name instead of "Hello,".
+reset role;
+
+select 'H3 the greeting uses the typed first name' as check,
+       coalesce(public.signoff_parent_recipient('zz-test-student-2') ->> 'parent_first_name', '(null)') as actual,
+       'Tara' as expected,
+       public.signoff_parent_recipient('zz-test-student-2') ->> 'parent_first_name' = 'Tara' as pass;
+
+-- AND THE PERSON ROW STILL WINS where WL has the parent, which is the half of
+-- 0088 this must not have broken.
+select 'H4 a WL parent''s name still comes from person' as check,
+       coalesce(public.signoff_parent_recipient('zz-test-student') ->> 'parent_first_name', '(null)') as actual,
+       'Testy' as expected,
+       public.signoff_parent_recipient('zz-test-student') ->> 'parent_first_name' = 'Testy' as pass;
+
+-- THE BOUNDARY. A name may not sit beside a parent_uid - that is the row where
+-- 0088's reasoning holds and a stored name would be the stale second copy it
+-- refused. Asserted by trying it: the constraint is the only thing that can
+-- refuse this, since nothing in the portal would ever send it.
+do $
+begin
+  insert into app.student_parent
+         (uid, parent_uid, parent_first_name, relationship_type, mapped_by)
+  values ('zz-test-student-2', 'zz-test-parent', 'Stale', 'parent',
+          'aaaaaaaa-0000-0000-0000-000000000003');
+  raise exception 'H5 FAILED: a name was accepted beside parent_uid';
+exception
+  when check_violation then
+    raise notice 'H5 pass: a name beside parent_uid is refused';
+end
+$;
 
 rollback;
