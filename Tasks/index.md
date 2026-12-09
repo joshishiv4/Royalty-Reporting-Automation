@@ -16,6 +16,8 @@ Sorted by status (done last), then priority, then ID.
 | 041 | WellnessLiving webhook — a sign-off form the moment attendance is marked | backlog | medium | 038 | `backlog/041-wellnessliving-webhook/` |
 | 043 | Several relationships per student, with one receiving the sign-off | active | high | 042 | `active/043-several-relations-per-student/` |
 | 044 | Admin approval gate — nothing is emailed to a parent until an admin releases it | active | high | 042, 043 | `active/044-signoff-admin-approval-gate/` |
+| 045 | Send a sign-off to a chosen address while testing, instead of the parent | active | high | 044 | `active/045-signoff-test-recipient/` |
+| 046 | Map a parent who has no WellnessLiving profile — record a typed address in the portal | active | high | 042, 043 | `active/046-signoff-parent-typed-address/` |
 | 042 | Send the sign-off form to the parent — student→parent mapping by an admin in the portal | active | high | 038, 040 | `active/042-signoff-parent-email-mapping/` |
 | 038 | Jotform lesson sign-off automation — per-lesson parent signature, reminders, Drive, month-end merge | backlog | high | — | `backlog/038-jotform-lesson-signoff-automation/` |
 | 039 | Jotform webhook — check and file a signed sign-off within a minute of submission | active | medium | 038 | `active/039-jotform-webhook-instant-filing/` |
