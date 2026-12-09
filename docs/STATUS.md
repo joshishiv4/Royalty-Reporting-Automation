@@ -1,7 +1,7 @@
 # Status and plan
 
-Last updated **4 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+Last updated **9 Dec 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -32,6 +32,24 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 **What is left is the calculation itself.** Everything above is input. The royalty
 number — the thing the project is named for — has not been written. See "Not
 started" below.
+
+### A parent WellnessLiving does not have can be named, 9 Dec 2026 - migration written, portal half in progress
+
+The studio asked whether they must create a WellnessLiving profile for every
+parent before the sign-off mapping will accept them. **They do not** — 0075 built
+`parent_email` for exactly that case and 0083 gave it a per-student unique index
+on the folded address. Nothing had ever written it: the portal's Link-parent flow
+only offered parents chosen from `signoff_admin_person_search`, and its own save
+route said why in a comment — "that case is not offered here yet: until the
+studio meets one, the honest thing is to not build a second way in". The studio
+has now met one, which is the condition that comment named.
+
+`0089` adds what the typed fallback was missing: a name. Until now such a mapping
+could not carry one, so the parent was greeted `Hello,` and showed as a blank in
+the admin list. See the migration table in ARCHITECTURE.md for why this does not
+reverse 0088.
+
+**Not applied anywhere yet, and the portal half is unfinished.** Task 046.
 
 ### Two mailboxes: the studio's and the operator's, 4 Dec 2026 - written, variables not set
 
