@@ -1,8 +1,8 @@
 ---
 id: 046
 title: Map a parent who has no WellnessLiving profile — record a typed address in the portal
-status: backlog
-priority: medium
+status: active
+priority: high
 depends_on: [042, 043]
 created: 2026-12-09
 ticket: none — asked for directly while reading the student→parent mapping rules
@@ -56,8 +56,15 @@ So the work is:
 - Make the kind of each mapping visible afterwards, so a stale typed address is
   findable deliberately rather than discovered as a form nobody received.
 
-If a migration turns out to be needed after all, the burden is to say why the
-existing constraint and index are insufficient — not to add a column.
+**One migration IS needed, for the name only** (`0089`, 9 Dec 2026). A typed
+mapping could not carry a name: 0088 resolves the greeting's first name live from
+`public.person`, and a typed parent has no `person` row. So
+`parent_first_name` / `parent_last_name` go on `app.student_parent`, permitted
+only where `parent_uid` is null — which is the one place 0088's "never hold a
+second copy of a WL-owned name" cannot apply, because WL has never held it.
+`student_parent_typed_name_check` keeps that boundary. Nothing else needs a
+migration: the address, its uniqueness, the roster state and the grants are all
+already there.
 
 ## Out of scope
 
@@ -93,11 +100,16 @@ existing constraint and index are insufficient — not to add a column.
       section of `docs/DATA-MODEL.md` (`parent_email` is no longer theoretical),
       and `docs/STATUS.md` with its date.
 
-## Open question — settle before the portal work starts
+## The open question, answered 9 Dec 2026
 
-**Does the studio want typed addresses at all, or would they rather a WL profile
-exist for every parent?** The schema permits both. This task only matters under the
-first answer, so confirm it first: the answer decides whether the task exists.
+**The studio does not have to create a WellnessLiving profile per parent.** Ian
+asked whether that step was necessary and sent a list of addresses. It is not:
+0075 built the typed fallback for exactly this, and only the portal screen
+insisted on an existing WL client.
+
+He also asked for the parent's **name** to be recordable alongside the address,
+which the schema could not hold — see the scope note below. That is now part of
+this task.
 
 ## Constraints & notes
 

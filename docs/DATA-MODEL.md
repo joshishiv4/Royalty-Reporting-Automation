@@ -1381,16 +1381,27 @@ sign-off email opens `Hello <first name>,`, and `signoff_parent_recipient`
 returns `parent_first_name` alongside the address — read live from
 `public.person` through the join 0075 already makes for the address.
 
-`app.student_parent` has no name column and should not get one. A mapping
-records a *relationship* and how to reach the person; the person's own name
-belongs to `person`, which the client-profile sync keeps current. A name copied
-into the mapping is a second copy that goes stale the first time WL corrects a
-spelling — exactly the reason 0075 resolves the address with
-`coalesce(p.email, sp.parent_email)` instead of storing it.
+`app.student_parent` has no name column for a parent WL knows, and should not
+get one. A mapping records a *relationship* and how to reach the person; the
+person's own name belongs to `person`, which the client-profile sync keeps
+current. A name copied into the mapping is a second copy that goes stale the
+first time WL corrects a spelling — exactly the reason 0075 resolves the address
+with `coalesce(p.email, sp.parent_email)` instead of storing it.
+
+**Amended by 0089 (9 Dec 2026) for the one row where that reasoning does not
+reach.** The rule above needs a `person` row whose spelling WL can correct. The
+typed-address fallback has none, so `parent_first_name` / `parent_last_name` now
+exist on `app.student_parent` — permitted *only* where `parent_uid` is null, and
+refused everywhere else by `student_parent_typed_name_check`. For that row the
+stored name is not a second copy of a value WL owns; it is the only copy of a
+value WL has never held and cannot hold. The rule is "never copy a name WL
+maintains", not "never store a name", and the constraint is what keeps the two
+readings apart.
 
 **It is nullable, and the sender copes rather than the schema pretending.** Two
-mappings can never carry a name: the typed-address fallback (`parent_email` set,
-`parent_uid` null), where WL has no client profile to read from, and a `person`
+mappings could not carry a name before 0089: the typed-address fallback
+(`parent_email` set, `parent_uid` null), where WL has no client profile to read
+from — which 0089 fixed by letting the admin type one — and a `person`
 row whose `first_name` is unset — nullable since 0001, and WL does return
 profiles without one. 0 of 1 live mappings are the first kind (measured 3 Dec
 2026), but 0075's constraint allows it deliberately. Blank is normalised to NULL
@@ -2113,6 +2124,14 @@ silently — the failure shows up as a form nobody receives, weeks later.
 profile, which is a relationship WL itself cannot display. A check constraint
 makes exactly one of the two set: neither is an unmapped student pretending to be
 mapped, and both is two addresses with no rule for choosing.
+
+**And since 0089, that fallback carries a name.** `parent_first_name` /
+`parent_last_name`, permitted only where `parent_uid` is null and refused
+otherwise by `student_parent_typed_name_check`. Two columns rather than one
+because the sign-off email greets by first name while the panel shows a full one,
+and splitting a single typed field would guess wrongly for every compound given
+name. This is not a reversal of 0088 — see "The parent's first name is resolved,
+never stored" above for the boundary and why the constraint is where it lands.
 
 **Several relationships per student, exactly one of them receiving** (0083).
 Until 0083 the primary key was `uid` — one row per student — so that a studio
