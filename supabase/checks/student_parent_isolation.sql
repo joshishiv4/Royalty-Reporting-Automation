@@ -31,7 +31,7 @@
 --
 --     drop policy student_parent_admin_select on app.student_parent;
 --
--- turns D1 red ("admin sees 4 mappings") and leaves A1/B1/C1 green, because those
+-- turns D1 red ("admin sees all 4 fixtures") and leaves A1/B1/C1 green, because those
 -- assert zero and dropping a policy only ever removes rows. The sharper mutation
 -- is the one that matters:
 --
@@ -158,18 +158,33 @@ select 'C2 anon sees 0 typed addresses' as check,
 set local role authenticated;
 set local request.jwt.claims = '{"sub": "cccccccc-1111-1111-1111-111111111111"}';
 
-select 'D1 admin sees 4 mappings' as check,
+-- COUNTED OVER THIS FILE'S OWN FIXTURES, NOT THE WHOLE TABLE.
+--
+-- THIS WAS WRONG UNTIL 9 DEC 2026 and would have failed on any database with
+-- real mappings in it. The assertion was `count(*) = 1` over all of
+-- app.student_parent, which is only true where the studio has recorded nothing -
+-- an empty dev database. Run against a live one it goes red while proving
+-- nothing, which is the worst kind of red: it trains whoever ran it to ignore
+-- the file.
+--
+-- The zeroes in A-C are still over the WHOLE table, and must stay that way: a
+-- student must read none of ANYBODY's mapping, not merely none of these four.
+-- The asymmetry is the point - "reads nothing" is a claim about everything,
+-- "reads them all" only needs rows we put there.
+select 'D1 admin sees all 4 fixtures' as check,
        count(*) as actual, 4 as expected,
        count(*) = 4 as pass
-  from app.student_parent;
+  from app.student_parent
+ where uid in ('zz-test-student', 'zz-test-student-2');
 
 -- SPLIT BY KIND, so a policy that happened to cover only WL-identified parents
 -- could not pass D1 on the strength of the others.
-select 'D3 admin sees 3 typed mappings' as check,
+select 'D3 admin sees the 3 typed fixtures' as check,
        count(*) as actual, 3 as expected,
        count(*) = 3 as pass
   from app.student_parent
- where parent_uid is null;
+ where uid in ('zz-test-student', 'zz-test-student-2')
+   and parent_uid is null;
 
 select 'D2 admin is recognised' as check,
        app.current_is_admin()::text as actual, 'true' as expected,
