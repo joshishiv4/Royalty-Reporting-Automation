@@ -2,7 +2,7 @@
 
 Last updated **10 Dec 2026**. Keep the date honest — a stale status file is worse
 than none, because it is believed. (The 10 Dec update covers the reminders-paused entry
-the unmapped-lessons entry and the approvals-page-ages entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -1038,6 +1038,44 @@ why it is shaped that way.
 | Health views and RLS                    | ✅ applied + proven on the live DB (21 Aug 2026)          |
 
 ## In progress
+
+### The roster could not say which missing mapping mattered (10 Dec 2026)
+
+`/admin` says 131 of 218 students have no parent recorded. It could not say
+which of them is holding an email up, and that is the only part of the list that
+is urgent: measured the same day, **7 of those 131 students were holding 12
+attended lessons**. The other 124 are children nobody has taught yet. Given
+equal weight, the seven are invisible.
+
+Migration **0090** counts them in the query the roster already runs:
+`signoff_roster_rows` gains `held_lesson_count` and `held_since`,
+`signoff_admin_roster` a fourth filter (`waiting`), and
+`signoff_admin_roster_counts` two totals. The page gains a third tile, a
+**Lessons waiting** tab beside *Needs attention*, and a line under the state
+badge — *3 lessons waiting · since 6 Dec*. Those students sort first.
+
+**In SQL, not over HTTP.** The portal's other route to this fact is the royalty
+service, which resolves a mapping per student across the network and takes 3–6
+seconds (see the entry below). `lesson_signoff` is in `public`, beside the
+mirror the roster already joins, so this costs nothing.
+
+**Zero for a student who is ready, whatever `skip_reason` says.** The same trap
+task 047 fell into: of the 64 students holding a `no-parent` row that day, 57
+had been mapped since. The gate is applied once, inside `signoff_roster_rows`,
+so the badge, the tab, the total and the ordering cannot disagree — and the two
+screens name the same seven students.
+
+**`k_business` is ignored, and the migration says so out loud.** The roster is
+built from the "SDC clients" member group, which has no notion of a business.
+That is right for one studio and silently wrong for two, so 0090's guard raises
+if any one student ever holds lessons from more than one business.
+
+**NOT APPLIED. The SQL has never been run.** No database connection is
+available from the session that wrote it — `.env` carries a Supabase
+service-role key, not a Postgres URL — so the portal was built to degrade to
+nothing when the columns are absent, and every number above is a prediction
+computed from the same data by another route. **0089 is also recorded as never
+applied**, and 0090 replaces functions 0089 replaced: 0089 goes first. Task 048.
 
 ### The lessons nobody could be sent were invisible (10 Dec 2026)
 
