@@ -1085,11 +1085,23 @@ and never looks at `approved_at`, because the decision to email that family was
 already taken. So a deployment being used for testing can still be chasing real
 parents on a schedule nobody is watching, which is what happened on 9 Dec 2026.
 
-Set `SIGNOFF_PAUSE_REMINDERS=true` and **no reminder is sent to anybody**:
+**Where to set it, and it is not Vercel first.** The reminder pass runs on a
+schedule in **GitHub Actions**, not on Vercel — `sync.yml` → `sync-run.yml` →
+`sync:full-parallel`. So the setting that matters is a repository secret:
 
-```bash
-vercel env add SIGNOFF_PAUSE_REMINDERS <env>    # value: true
-```
+1. **GitHub → Settings → Secrets and variables → Actions → New repository secret**,
+   name `SIGNOFF_PAUSE_REMINDERS`, value `true`. **The `env:` block in
+   `sync-run.yml` must also forward it** — a secret no line forwards is a setting
+   the operator believes they have set and the runner never sees. It is forwarded
+   as of 10 Dec 2026; check the file if reminders keep arriving.
+2. **Vercel → Project Settings → Environment Variables**, same name and value, then
+   redeploy. Nothing on Vercel sends a reminder on a schedule, but
+   `POST /api/sync-job?job=lesson-signoff` runs the reminder pass on demand, and
+   that route is the one way to reach it without Actions.
+3. **`.env`** in the repository root, for a CLI run from a clone. Local only.
+
+The scheduled workflow reads the workflow file from the **default branch**, so a
+change to `sync-run.yml` has to be merged before the secret has any effect.
 
 Then redeploy. The pass reports `skipped — lesson sign-off reminders is paused:
 SIGNOFF_PAUSE_REMINDERS is on`, which is deliberately different from "nothing was
