@@ -47,6 +47,7 @@ const SIGNOFF: SignoffConfig = {
   // lesson-signoff-approval.test.ts.
   requireApproval: false,
   allowTestRecipient: false,
+  pauseReminders: false,
   drive: {
     oauthHost: null,
     apiHost: null,
@@ -190,6 +191,7 @@ describe('missingSignoffSettings', () => {
       timeZone: 'America/New_York',
       requireApproval: false,
       allowTestRecipient: false,
+      pauseReminders: false,
       drive: {
         oauthHost: null,
         apiHost: null,

@@ -1169,6 +1169,28 @@ export function runLessonSignoffReleasePass(
   });
 }
 
+/**
+ * The summary the reminder pass returns when SIGNOFF_PAUSE_REMINDERS is on.
+ *
+ * 'skipped' AND SAID OUT LOUD, the same shape as `notConfigured`. A pass that
+ * quietly reported success while sending nothing would read, in queue-status
+ * and in the run history, exactly like a pass with no reminders due - and the
+ * two need telling apart, because one of them means a flag somebody set in
+ * October is still silently holding back every reminder in December.
+ */
+function paused(what: string, flag: string): SyncPassSummary {
+  return {
+    runId: 'none',
+    state: 'skipped',
+    claimed: 0,
+    done: 0,
+    requeued: 0,
+    dead: 0,
+    itemsRemaining: 0,
+    error: `${what} is paused: ${flag} is on`,
+  };
+}
+
 /** The summary a sign-off pass returns when its settings are incomplete. */
 function notConfigured(what: string, missing: readonly string[]): SyncPassSummary {
   return {
@@ -1242,6 +1264,13 @@ export function runLessonSignoffRemindPass(
   const missing = missingSignoffRemindSettings(config);
   if (missing.length > 0) {
     return Promise.resolve(notConfigured('lesson sign-off reminders', missing));
+  }
+  // BEFORE THE CLIENT AND BEFORE THE SEED. Nothing is read, nothing is
+  // enqueued, no address is resolved and no SMTP connection exists - the pass
+  // is not armed rather than armed and declining to fire. processReminder
+  // refuses as well (lesson-signoff-remind.ts); this one makes the refusal free.
+  if (config.signoff.pauseReminders) {
+    return Promise.resolve(paused('lesson sign-off reminders', 'SIGNOFF_PAUSE_REMINDERS'));
   }
   const smtp = deps.smtp ?? studioSmtpClient(config);
   return runPass(config, deps, {

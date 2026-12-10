@@ -1,7 +1,8 @@
 # Status and plan
 
-Last updated **9 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+Last updated **10 Dec 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 10 Dec update covers the reminders-paused
+entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -32,6 +33,33 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 **What is left is the calculation itself.** Everything above is input. The royalty
 number — the thing the project is named for — has not been written. See "Not
 started" below.
+
+### Reminders can be stopped entirely, 10 Dec 2026 - flag written, not yet set anywhere
+
+**The approval gate only ever held the first email.** `lesson_signoff_remind`
+selects on `status = 'sent'` and never reads `approved_at`, because by then the
+decision to write to that family has been taken. On 9 Dec 2026 that turned out to
+matter: a deployment in testing was still reminding real parents on schedule, and
+the link in those reminders pointed at a Jotform that had exceeded its quota, so
+every click reached an error page. A parent replied to say she could not sign.
+
+`SIGNOFF_PAUSE_REMINDERS` (off unless explicitly on) stops the ladder: no reminder
+to anybody, the pass reporting `skipped` and naming the flag so a paused pass does
+not read like a quiet one. Everything else is untouched — lessons are still created,
+still queued for approval, and an admin can still release one to a typed address. On
+a testing deployment, the only sign-off mail that can leave is now one a human chose
+to send.
+
+**It pauses, it does not cancel**, and that is the part to remember. `reminder_count`
+does not advance, so every step that falls due meanwhile goes out on the first pass
+after the flag comes down — turning it **off** is the dangerous move, not turning it
+on. At the time of writing, 25 lessons are `sent`, unsigned and already due a
+reminder, all addressed to real parents. RUNBOOK §7 has the query to count them.
+
+**Not set anywhere yet.** The hourly workflow is disabled by hand, which also stops
+every other sync; setting this flag is what lets the rest of the system run again.
+Still open: the Jotform form itself is a developer test form on a personal account,
+and the production form belongs on the studio's own account — see WL-API-NOTES.
 
 ### A parent WellnessLiving does not have can be named, 9 Dec 2026 - migration written, portal half in progress
 

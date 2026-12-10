@@ -233,6 +233,12 @@ export type ReminderResult =
    * resumes the ladder where it stopped rather than restarting it.
    */
   | { readonly kind: 'no-parent' }
+  /**
+   * SIGNOFF_PAUSE_REMINDERS is on. No reminder, and the count is KEPT: the flag
+   * pauses the ladder rather than spending a step of it, so turning the flag off
+   * resumes where it stopped.
+   */
+  | { readonly kind: 'paused' }
   | { readonly kind: 'send-failed'; readonly detail: string };
 
 /** The form fields of a sent lesson, or null if any is missing. */
@@ -264,6 +270,13 @@ export async function processReminder(
   lessonId: string,
   nowMs: number,
 ): Promise<ReminderResult> {
+  // THE SECOND GUARD, AND NOT A REDUNDANT ONE. The pass refuses first and more
+  // cheaply, so nothing reaches here while the flag is on by the route that
+  // exists today. This one is for every route that does not exist yet: a
+  // one-off script, an endpoint, a retry written in a hurry at 2am. Two guards
+  // is duplication; two guards for the rule whose failure emails a child's
+  // parent is the same trade chooseRecipient already makes for NEVER_A_SIGNER.
+  if (signoff.pauseReminders) return { kind: 'paused' };
   const rows = await db.select<ReminderRow>(
     'lesson_signoff',
     `id=eq.${lessonId}&select=${REMINDER_COLUMNS}&limit=1`,

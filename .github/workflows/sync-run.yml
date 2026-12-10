@@ -94,6 +94,13 @@ jobs:
           # validation and stop the whole sync.
           SIGNOFF_REQUIRE_APPROVAL: ${{ secrets.SIGNOFF_REQUIRE_APPROVAL }}
           SIGNOFF_ALLOW_TEST_RECIPIENT: ${{ secrets.SIGNOFF_ALLOW_TEST_RECIPIENT }}
+          # Reminders off entirely (10 Dec 2026). THE REMINDER PASS RUNS HERE AND
+          # NOWHERE ELSE on a schedule, so this line is what makes the flag real:
+          # a repository secret that no `env:` entry forwards is a setting the
+          # operator believes they have set and the runner never sees - and the
+          # symptom is reminders still going out, which is the failure the flag
+          # exists to prevent.
+          SIGNOFF_PAUSE_REMINDERS: ${{ secrets.SIGNOFF_PAUSE_REMINDERS }}
           # Phase 3: Google Drive filing (RUNBOOK.md). Same rule: unset is 'skipped'.
           GOOGLE_OAUTH_HOST: ${{ secrets.GOOGLE_OAUTH_HOST }}
           GOOGLE_DRIVE_API_HOST: ${{ secrets.GOOGLE_DRIVE_API_HOST }}
