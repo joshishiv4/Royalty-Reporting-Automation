@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '../api/signoff-approval.js';
 import type * as ConfigModule from '../src/config/index.js';
 import type { HttpRequest, HttpResponse } from '../src/http/types.js';
+import type * as ApprovalModule from '../src/sync/lesson-signoff-approval.js';
 
 // loadConfig delegates to the real implementation, so every test resolves a real
 // config object; one test forces a non-config throw through the handler's catch.
@@ -16,14 +17,26 @@ vi.mock('../src/config/index.js', async () => {
 // lesson-signoff-approval.test.ts. Here they are mocked so the ROUTE's own job -
 // the door, the id check, and which verdict becomes which status - is what gets
 // exercised, with no real Supabase or SMTP.
-const { awaitingMock, releaseMock } = vi.hoisted(() => ({
+const { awaitingMock, unmappedMock, releaseMock } = vi.hoisted(() => ({
   awaitingMock: vi.fn(),
+  unmappedMock: vi.fn(),
   releaseMock: vi.fn(),
 }));
-vi.mock('../src/sync/lesson-signoff-approval.js', () => ({
-  awaitingApproval: awaitingMock,
-  releaseApprovedLesson: releaseMock,
-}));
+// `studioToday` is the REAL one, not a stub: it is a pure function of a clock
+// and a timezone, and what this file checks about it is that the route calls it
+// at all. A stub would answer whatever it was told and the assertion would hold
+// with the field missing from the route entirely.
+vi.mock('../src/sync/lesson-signoff-approval.js', async () => {
+  const actual = await vi.importActual<typeof ApprovalModule>(
+    '../src/sync/lesson-signoff-approval.js',
+  );
+  return {
+    studioToday: actual.studioToday,
+    awaitingApproval: awaitingMock,
+    awaitingMapping: unmappedMock,
+    releaseApprovedLesson: releaseMock,
+  };
+});
 vi.mock('../src/supabase/client.js', () => ({ SupabaseClient: class {} }));
 // Both builders are stubbed. The route uses `studioSmtpClient` (4 Dec 2026), so
 // stubbing only `createSmtpClient` left the route calling undefined and every
@@ -113,6 +126,13 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+// EVERY GET READS BOTH LISTS, so a test that stubs only the queue would have the
+// route count `undefined` and answer 500 - a failure about this stub rather than
+// about the route. The default is empty; the cases that care override it.
+beforeEach(() => {
+  unmappedMock.mockResolvedValue([]);
+});
+
 describe('/api/signoff-approval - the door', () => {
   it('refuses when no token is configured - unset means locked', async () => {
     vi.stubEnv('PORTAL_SERVICE_TOKEN', '');
@@ -195,6 +215,32 @@ describe('/api/signoff-approval - the queue', () => {
       count: 1,
       lessons: [{ id: ID, student_name: 'Test Student' }],
     });
+  });
+
+  it('answers with the unmapped lessons as their own list, counted separately', async () => {
+    configured();
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    awaitingMock.mockResolvedValue([{ id: ID, student_name: 'Test Student' }]);
+    unmappedMock.mockResolvedValue([
+      { id: 'u1', student_name: 'Unmapped One' },
+      { id: 'u2', student_name: 'Unmapped Two' },
+    ]);
+    const { res, sent } = makeResponse();
+
+    await handler(request(), res);
+
+    // SEPARATE FIELDS, not more rows in `lessons`: only the queue can be acted
+    // on, and a page that merged them would draw a Send button that can only
+    // fail. `count` stays the queue's own count for the same reason.
+    expect(sent.body).toMatchObject({
+      count: 1,
+      unmapped_count: 2,
+      unmapped: [{ id: 'u1' }, { id: 'u2' }],
+    });
+    // The date the portal counts every age from. Sent as a date and not as a
+    // per-row age: the portal can subtract, but it cannot know which midnight.
+    expect((sent.body as { as_of: string }).as_of).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect((sent.body as { lessons: unknown[] }).lessons).toHaveLength(1);
   });
 
   it('says what is missing rather than failing when sign-off is not configured', async () => {

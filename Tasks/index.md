@@ -18,6 +18,7 @@ Sorted by status (done last), then priority, then ID.
 | 044 | Admin approval gate — nothing is emailed to a parent until an admin releases it | active | high | 042, 043 | `active/044-signoff-admin-approval-gate/` |
 | 045 | Send a sign-off to a chosen address while testing, instead of the parent | active | high | 044 | `active/045-signoff-test-recipient/` |
 | 046 | Map a parent who has no WellnessLiving profile — record a typed address in the portal | active | high | 042, 043 | `active/046-signoff-parent-typed-address/` |
+| 047 | Show the lessons nobody can be sent — "Waiting on a parent mapping" on the approvals page | active | high | 042, 044 | `active/047-signoff-unmapped-lessons-visible/` |
 | 042 | Send the sign-off form to the parent — student→parent mapping by an admin in the portal | active | high | 038, 040 | `active/042-signoff-parent-email-mapping/` |
 | 038 | Jotform lesson sign-off automation — per-lesson parent signature, reminders, Drive, month-end merge | backlog | high | — | `backlog/038-jotform-lesson-signoff-automation/` |
 | 039 | Jotform webhook — check and file a signed sign-off within a minute of submission | active | medium | 038 | `active/039-jotform-webhook-instant-filing/` |

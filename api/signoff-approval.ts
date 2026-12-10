@@ -4,14 +4,30 @@ import type { HttpRequest, HttpResponse } from '../src/http/types.js';
 import { studioSmtpClient } from '../src/notify/smtp.js';
 import { MissingSecretsError, SecretsProviderError } from '../src/secrets/types.js';
 import { SupabaseClient } from '../src/supabase/client.js';
-import { awaitingApproval, releaseApprovedLesson } from '../src/sync/lesson-signoff-approval.js';
+import {
+  awaitingApproval,
+  awaitingMapping,
+  releaseApprovedLesson,
+  studioToday,
+} from '../src/sync/lesson-signoff-approval.js';
 import { missingSignoffSettings } from '../src/sync/lesson-signoff.js';
 
 /**
  * The approval queue, and the immediate send (task 044, HRRAFEBAV-183).
  *
- *   GET  /api/signoff-approval          → the lessons awaiting an admin
+ *   GET  /api/signoff-approval          → the lessons awaiting an admin, and
+ *                                         those held back for want of a parent
  *   POST /api/signoff-approval?id=<id>  → send that one now
+ *
+ * THE GET ANSWERS WITH TWO LISTS, and only the first can be acted on. `lessons`
+ * is the queue; `unmapped` is every lesson `no-parent` stopped AND still stops,
+ * which an admin clears by mapping a parent in the portal, never by sending from
+ * here. They are separate fields because they are separate sets with separate
+ * remedies - merged, the page would offer a Send button that can only fail.
+ *
+ * Lessons whose student has been mapped since are in NEITHER list: they move to
+ * the queue on the next sync run with nobody doing anything, so there is nothing
+ * for this route's caller to show about them.
  *
  * THE RECIPIENT IS NOT A PARAMETER HERE. An admin who chose an address instead
  * of the mapped parent had it stored with the approval (0087, task 045), so
@@ -130,6 +146,13 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
 
     if (!sending) {
       const lessons = await awaitingApproval(db, config.wl.kBusiness, config.signoff, QUEUE_LIMIT);
+      // THE SECOND LIST IS ADDITIVE, and deliberately its own field rather than
+      // more rows in `lessons`. A portal deployed before this service keeps
+      // working and simply does not draw the section; one deployed after an
+      // older service reads an absent field as an empty list. The two halves
+      // live in two repositories and cannot land in one commit, so every change
+      // to this payload has to survive the gap between the two deploys.
+      const unmapped = await awaitingMapping(db, config.wl.kBusiness, QUEUE_LIMIT);
       res.status(200).json({
         ok: true,
         require_approval: config.signoff.requireApproval,
@@ -138,6 +161,11 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
         allow_test_recipient: config.signoff.allowTestRecipient,
         count: lessons.length,
         lessons,
+        // The date every age on the page is counted from, in the STUDIO's
+        // timezone rather than this server's. See `studioToday`.
+        as_of: studioToday(config.signoff.timeZone),
+        unmapped_count: unmapped.length,
+        unmapped,
       });
       return;
     }
