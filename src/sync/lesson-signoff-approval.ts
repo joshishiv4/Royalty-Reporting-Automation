@@ -186,6 +186,37 @@ export async function releaseApprovedLesson(
   return { kind: 'sent' };
 }
 
+/** A local stamp opens with its date; anything else is not one. */
+const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}/;
+
+/**
+ * Today, as the STUDIO's calendar reads it: `YYYY-MM-DD`.
+ *
+ * WHY THE PORTAL IS NOT ALLOWED TO ASK ITS OWN CLOCK. The portal renders these
+ * queues on a server whose clock is UTC, and the studio is five hours behind
+ * it. Between 7pm and midnight local, a UTC "today" is already tomorrow - so
+ * every row on the page would read a day older than it is, every evening, and
+ * a lesson taught this afternoon would be announced as waiting since
+ * yesterday. The timezone is configuration (`SIGNOFF_TIMEZONE`) and it is
+ * configured HERE, so the answer is computed here and sent as a date.
+ *
+ * ONE DATE FOR THE WHOLE PAYLOAD, not an age per row: ages are a subtraction,
+ * and the reader that draws them can do it. What it cannot do is know which
+ * midnight to count from.
+ */
+export function studioToday(timeZone: string, now: Date = new Date()): string {
+  // Assembled from parts rather than from a locale's format string: a locale
+  // that prints 09/12/2026 would be a silent off-by-three-months.
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const at = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${at('year')}-${at('month')}-${at('day')}`;
+}
+
 /**
  * One row of the approval queue, as the portal renders it.
  *
@@ -201,6 +232,16 @@ export interface AwaitingLesson {
   readonly k_visit: string;
   /** "Tuesday, November 24, 2026" - the local lesson date, never shifted. */
   readonly lesson_date: string | null;
+  /**
+   * The same local date as `YYYY-MM-DD`, so the portal can say how long this
+   * row has been waiting.
+   *
+   * CARRIED FOR THE SAME REASON `UnmappedLesson` carries one: an age in days
+   * is today minus the lesson's date, and "Tuesday, November 24, 2026" cannot
+   * be subtracted from anything without parsing English back into a date in
+   * the other repository. One slice here is cheaper and cannot be got wrong.
+   */
+  readonly lesson_date_iso: string | null;
   /** "5:30 PM". */
   readonly lesson_time: string | null;
   readonly student_name: string | null;
@@ -260,6 +301,11 @@ export async function awaitingApproval(
       id: row.id,
       k_visit: row.k_visit,
       lesson_date: formatLessonDate(row.dtl_start_local),
+      // A slice, not a Date: reading the local stamp as UTC moves an evening
+      // lesson to the following day, which would age it wrongly by one.
+      lesson_date_iso: LOCAL_DATE.test(row.dtl_start_local)
+        ? row.dtl_start_local.slice(0, 10)
+        : null,
       lesson_time: formatLessonTime(row.dtl_start_local),
       student_name: row.student_name,
       teacher_name: row.teacher_name,
@@ -282,4 +328,169 @@ export async function awaitingApproval(
     });
   }
   return out;
+}
+
+/**
+ * How many student lookups run at once in `awaitingMapping`.
+ *
+ * NOT ONE, and not all of them. Serially, 64 students took **18-20 seconds**
+ * and blew the portal's timeout, so the approvals page said "the royalty
+ * service did not answer" while the service was busy answering. All at once
+ * would mean up to 200 simultaneous requests to render one page.
+ *
+ * Measured against the dev database, same 64 students:
+ *
+ * | width |  time |
+ * |-------|-------|
+ * |     8 |  4.2s |
+ * |    16 |  3.1s |
+ * |    24 |  2.3s |
+ * |    32 |  1.6s |
+ *
+ * 24 is where the curve has flattened enough that the next doubling buys less
+ * than a second. At the 200-lesson cap that is nine waves, still inside the
+ * read's budget.
+ *
+ * THE REAL FIX IS FEWER ROUND TRIPS, and it is not available: the mapping lives
+ * in the portal's `app` schema, this client addresses `public`, and the only
+ * door is `signoff_parent_recipient`, one student at a time.
+ * `signoff_admin_roster` would answer for all of them in one call and is
+ * granted to `service_role`, but it returned **0 rows** when called that way
+ * on 10 Dec 2026 - it is written for the portal's own session. A bulk recipient
+ * function in `public` is the answer if this ever gets slow again.
+ */
+const MAPPING_LOOKUPS_AT_ONCE = 24;
+
+/**
+ * One lesson that cannot be sent because nobody is mapped to sign for it.
+ *
+ * NO `url` AND NO PARENT FIELDS, and the absence is the type's whole point.
+ * `AwaitingLesson` carries a prefilled link because an admin is about to
+ * release it; there is nothing to release here, so building a link would invite
+ * a Send button that can only fail. The address is missing by definition - that
+ * is why the row is in this list.
+ *
+ * `uid` IS CARRIED so the reader can group by the student rather than by the
+ * name. Two children can share a name, and merging their lessons under one
+ * heading would send an admin to map a parent for the wrong one.
+ */
+export interface UnmappedLesson {
+  readonly id: string;
+  readonly k_visit: string;
+  readonly uid: string | null;
+  /** "Tuesday, November 24, 2026" - the local lesson date, never shifted. */
+  readonly lesson_date: string | null;
+  /**
+   * The same local date as `YYYY-MM-DD`, for sorting and for a short range.
+   *
+   * Carried BECAUSE `lesson_date` cannot be ordered. A reader grouping these
+   * by student wants "1-9 Dec" across the group, and deriving that from
+   * "Tuesday, December 1, 2026" means parsing English back into a date. The
+   * local date is sliced off `dtl_start_local` and never shifted into UTC.
+   */
+  readonly lesson_date_iso: string | null;
+  /** "5:30 PM". */
+  readonly lesson_time: string | null;
+  readonly student_name: string | null;
+  readonly teacher_name: string | null;
+  readonly course_code: string;
+  readonly fi_title: string | null;
+}
+
+/**
+ * Every lesson held back for want of a parent - `status = 'skipped'` with
+ * `skip_reason = 'no-parent'` - SPLIT BY WHETHER THAT IS STILL TRUE.
+ *
+ * WHY THE STORED REASON IS NOT TRUSTED, which is the whole point of this
+ * function. `skip_reason` records what was true when the lesson was processed,
+ * not what is true now. An admin maps the parent afterwards and the row is not
+ * rewritten until `processLessonSignoff` next runs - and with the `sync`
+ * workflow switched off, that is never.
+ *
+ * MEASURED on the dev database, 10 Dec 2026, with the workflow off since 9 Dec:
+ * of 64 students in this set, **57 were already mapped** - 103 lessons of 115.
+ * A list built from the stored column alone was wrong about 89% of its rows,
+ * and wrong in the way that destroys a worklist: it sent an admin to map a
+ * parent who was already mapped, on a page headed "Waiting on a parent
+ * mapping". The first student checked by hand, William O'Brien, read **Ready**
+ * on the roster while five of his lessons sat here.
+ *
+ * So the mapping is resolved LIVE, per student, exactly as `awaitingApproval`
+ * does for the queue - and through `chooseRecipient`, the same predicate the
+ * sync itself applies, so "may this person sign" is not written twice.
+ *
+ * THE OTHER HALF IS SIMPLY NOT HERE. A lesson whose student has been mapped
+ * since is not waiting on an admin; it is waiting on a sync run, and nothing
+ * anyone could click would hurry it. It was briefly reported as a count beside
+ * this list and taken out again - a line saying "nothing to do about these"
+ * earns no room on a page whose whole job is to show what needs doing.
+ *
+ * ONE LOOKUP PER STUDENT, not per lesson: the five lessons behind one missing
+ * mapping share one answer, and this set is lessons-per-student by nature.
+ */
+export async function awaitingMapping(
+  db: SupabaseClient,
+  kBusiness: string,
+  limit = 200,
+): Promise<UnmappedLesson[]> {
+  // `select` with a limit, not `selectAll` - see the note in `awaitingApproval`.
+  //
+  // Typed `ReminderRow`, not `ApprovalRow`: `approved_at` is not in the column
+  // list, and a type that claims a column the query never asked for is how a
+  // reader ends up trusting an undefined.
+  const rows = await db.select<ReminderRow>(
+    'lesson_signoff',
+    `k_business=eq.${kBusiness}&status=eq.skipped&skip_reason=eq.no-parent` +
+      `&select=${RELEASE_COLUMNS}&order=dt_start_utc.asc&limit=${String(limit)}`,
+  );
+
+  // ONE LOOKUP PER STUDENT, AND THEY GO AT ONCE.
+  //
+  // Serially this was measured at 18-20 SECONDS against the dev database - 64
+  // students behind 115 lessons, each a round trip of its own. The portal gives
+  // this route 8 seconds, so the page it feeds showed "the royalty service did
+  // not answer" while the service was busy answering. A read an admin waits on
+  // cannot be a loop of round trips.
+  //
+  // Bounded rather than all at once: 200 lessons is up to 200 students, and
+  // firing 200 simultaneous requests at PostgREST to render one page trades a
+  // slow read for an unkind one.
+  const students = [...new Set(rows.map((r) => r.uid).filter((u): u is string => u !== null))];
+  const signable = new Map<string, boolean>();
+
+  for (let i = 0; i < students.length; i += MAPPING_LOOKUPS_AT_ONCE) {
+    const batch = students.slice(i, i + MAPPING_LOOKUPS_AT_ONCE);
+    const answers = await Promise.all(
+      batch.map(async (uid) => !('skip' in chooseRecipient(await parentMapping(db, uid)))),
+    );
+    batch.forEach((uid, n) => signable.set(uid, answers[n] === true));
+  }
+
+  const lessons: UnmappedLesson[] = [];
+
+  for (const row of rows) {
+    // A row with no uid can never be resolved, so it stays in the actionable
+    // list: it is at least a lesson somebody has to look at.
+    if (row.uid !== null && signable.get(row.uid) === true) continue;
+
+    lessons.push({
+      id: row.id,
+      k_visit: row.k_visit,
+      uid: row.uid,
+      lesson_date: formatLessonDate(row.dtl_start_local),
+      // A slice, not a Date: `new Date(...).toISOString()` would read the local
+      // stamp as UTC and move a 20:30 lesson to the following day. Null rather
+      // than a malformed slice when the stamp is not a date at all, so a reader
+      // sorting on this never compares "nnel" against a real one.
+      lesson_date_iso: LOCAL_DATE.test(row.dtl_start_local)
+        ? row.dtl_start_local.slice(0, 10)
+        : null,
+      lesson_time: formatLessonTime(row.dtl_start_local),
+      student_name: row.student_name,
+      teacher_name: row.teacher_name,
+      course_code: row.course_code,
+      fi_title: row.fi_title,
+    });
+  }
+  return lessons;
 }
