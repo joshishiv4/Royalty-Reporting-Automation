@@ -424,6 +424,30 @@ export const runtimeOptionsSchema = z.object({
    */
   SIGNOFF_ALLOW_TEST_RECIPIENT: flagDefaultOff,
 
+  /**
+   * Send no reminder at all, to anybody, on this deployment.
+   *
+   * OFF unless explicitly on, which is the opposite default from the approval
+   * gate beside it. The gate defaults to its safer side because an environment
+   * that has not heard of it must not start emailing parents; reminders are the
+   * INTENDED behaviour and pausing them is the exception, so an environment
+   * that has not heard of this one must keep chasing signatures. Default-on
+   * would silently stop production from reminding anybody the moment this
+   * landed - a failure nobody notices, because its symptom is an email that
+   * does not arrive.
+   *
+   * IT PAUSES, IT DOES NOT CANCEL. `reminder_count` is not advanced while this
+   * is on, so every reminder that falls due meanwhile stays due and goes out on
+   * the first pass after it is turned off. Turning it back off is therefore the
+   * dangerous move, not turning it on. To stop a reminder from ever being sent,
+   * the row has to say so - this flag cannot.
+   *
+   * Testing scaffolding, like SIGNOFF_ALLOW_TEST_RECIPIENT above: it exists so
+   * the flow can be exercised end to end while no family is chased by a
+   * schedule nobody is watching, and it is deleted when that phase ends.
+   */
+  SIGNOFF_PAUSE_REMINDERS: flagDefaultOff,
+
   // --- Lesson sign-off, phase 3: Google Drive filing -------------------------
   // All optional: until every one is set, lesson_signoff_file is 'skipped' and
   // names what is missing. RUNBOOK.md has the setup. Hosts are configuration.
@@ -556,6 +580,11 @@ export interface SignoffConfig {
    * by the service rather than by the portal that hides the field.
    */
   readonly allowTestRecipient: boolean;
+  /**
+   * Send no reminder to anybody. False unless explicitly on. Pauses rather than
+   * cancels: what falls due meanwhile goes out once it is off again.
+   */
+  readonly pauseReminders: boolean;
   /** Google Drive filing (phase 3). */
   readonly drive: SignoffDriveConfig;
 }

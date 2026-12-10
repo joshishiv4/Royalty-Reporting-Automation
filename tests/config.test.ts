@@ -291,6 +291,60 @@ describe('SIGNOFF_ALLOW_TEST_RECIPIENT - the chosen recipient (task 045)', () =>
   });
 });
 
+describe('SIGNOFF_PAUSE_REMINDERS - reminders off entirely (10 Dec 2026)', () => {
+  // OFF BY DEFAULT, which is NOT the "safer side" argument the two flags above
+  // make - it is the opposite one. Reminders are the intended behaviour, so a
+  // deployment that has never heard of this setting must keep sending them.
+  // Default-on would have stopped production reminding anybody the moment this
+  // landed, and the symptom of that is an email nobody receives: invisible.
+  it('is off by default', async () => {
+    const config = await loadConfig({
+      processEnv: { APP_ENV: 'dev' },
+      provider: new FakeProvider(),
+    });
+    expect(config.signoff.pauseReminders).toBe(false);
+  });
+
+  it('reads an empty value as the default, not as an error', async () => {
+    const config = await loadConfig({
+      processEnv: { APP_ENV: 'dev', SIGNOFF_PAUSE_REMINDERS: '' },
+      provider: new FakeProvider(),
+    });
+    expect(config.signoff.pauseReminders).toBe(false);
+  });
+
+  // Also proves the value is MAPPED in config/index.ts: a flag declared and
+  // never mapped reads as false forever, which here means "reminders still go
+  // out" while the operator who set it believes they have stopped.
+  it('turns on only on an explicit true or 1', async () => {
+    for (const v of ['true', '1', 'True']) {
+      const config = await loadConfig({
+        processEnv: { APP_ENV: 'dev', SIGNOFF_PAUSE_REMINDERS: v },
+        provider: new FakeProvider(),
+      });
+      expect(config.signoff.pauseReminders, v).toBe(true);
+    }
+    for (const v of ['false', '0', 'FALSE']) {
+      const config = await loadConfig({
+        processEnv: { APP_ENV: 'dev', SIGNOFF_PAUSE_REMINDERS: v },
+        provider: new FakeProvider(),
+      });
+      expect(config.signoff.pauseReminders, v).toBe(false);
+    }
+  });
+
+  it('rejects a misspelling instead of reading it as off', async () => {
+    for (const v of ['yes', 'on', 'paused']) {
+      const error: unknown = await loadConfig({
+        processEnv: { APP_ENV: 'dev', SIGNOFF_PAUSE_REMINDERS: v },
+        provider: new FakeProvider(),
+      }).catch((e: unknown) => e);
+      expect(error, v).toBeInstanceOf(ConfigValidationError);
+      expect((error as ConfigValidationError).message, v).toContain('SIGNOFF_PAUSE_REMINDERS');
+    }
+  });
+});
+
 describe('STUDIO_SMTP_* - the studio mailbox (4 Dec 2026)', () => {
   const STUDIO = {
     STUDIO_SMTP_HOST: 'smtp.studio.test',

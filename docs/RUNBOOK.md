@@ -128,6 +128,7 @@ through the SMTP settings above.
 | `SIGNOFF_TIMEZONE`   | coordinate | no        | the studio's IANA timezone for month-end reminders; default `America/New_York` (empty means the default)                                                                                      |
 | `SIGNOFF_REQUIRE_APPROVAL` | coordinate | no | **the approval gate (task 044). ON unless explicitly `false` or `0`** — a deployment that has not been told about this setting holds rather than emails a family. While it is on, the sync writes the lesson and stops: nothing reaches a parent until an admin presses Send in the portal's approval queue. Setting it to `false` is the **only** thing needed to end the testing phase — no migration, because approval is a column and not a status value (`0086`). Empty means the default (an unset GitHub secret arrives as `""`), and a misspelling such as `no` or `off` is a **config error** rather than a quiet `false` |
 | `SIGNOFF_ALLOW_TEST_RECIPIENT` | coordinate | no | **the chosen recipient (task 045). OFF unless explicitly `true` or `1`** — the opposite default from the gate above, and deliberately so: each flag defaults to its safer side. For a gate, safe means *hold*; for an override that points a child's lesson details away from their parent, safe means *not available*. While it is on, the approvals page shows an address field: fill it in and that send goes there instead of to the mapped parent — the **real** flow, approval and all, so the row still becomes `sent` and the parent will not receive that lesson afterwards. `sent_to` records where it went (`0087`), and the reminder ladder follows it. The address is stored **with the approval** (`0087`), not passed to the send, so the hourly release pass honours the same choice — an address living only in the HTTP call would be outside the backstop, and a timed-out call would release the lesson to the parent an hour later. The **service** enforces the flag on every path: a stored address with the flag off is **refused**, never quietly sent to the parent instead. Empty means the default; a misspelling such as `yes` or `on` is a **config error**. Testing scaffolding — delete it with the gate when the phase ends |
+| `SIGNOFF_PAUSE_REMINDERS` | coordinate | no | **reminders off entirely (10 Dec 2026). OFF unless explicitly `true` or `1`** — while it is on, `lesson_signoff_remind` sends **no reminder to anybody** and reports `skipped` naming this flag, so a paused pass never reads like a quiet one. Nothing else changes: lessons are still created, still queued for approval, and an admin can still release one. The approval gate holds the **first** email only — reminders follow a `sent` row automatically and never consult `approved_at` — so this is the flag that makes a testing deployment safe. **It pauses, it does not cancel:** `reminder_count` does not advance, so every step that falls due meanwhile goes out on the first pass after the flag comes down. Turning it **off** is the dangerous move; §7 says what to count first. Default-off is the opposite reasoning from the two flags above — reminders are the intended behaviour, so an environment that has not heard of this setting must keep sending them. Testing scaffolding |
 | `PORTAL_SERVICE_TOKEN` | credential | yes | **the shared secret between the portal and this service** (task 044). The portal reads the approval queue and asks for an immediate send over `/api/signoff-approval` with it; it is the portal's `SIGNOFF_SERVICE_TOKEN`. Server-side only at both ends and never in a browser. Unset = that route answers 401 and the portal's approvals page says it is not configured — the gate still holds, and approved lessons still go out on the hourly release pass, because the approval is recorded in the database and not over HTTP. Rotate by setting the new value **here first**, then in the portal: this route also accepts `SYNC_TRIGGER_TOKEN`, so an overlap is not needed |
 
 **The master form's field unique names are code, not config**: `student`, `date`,
@@ -1075,6 +1076,65 @@ Two things to know before you flip it:
   config error that fails the run rather than a quiet `false`.
 
 To put the gate back, set it to `true` or remove the variable.
+
+### Stopping reminders entirely: `SIGNOFF_PAUSE_REMINDERS` (10 Dec 2026)
+
+The approval gate holds the **first** email only. Once a lesson is `sent`, its
+reminders are automatic — `lesson_signoff_remind` selects on `status = 'sent'`
+and never looks at `approved_at`, because the decision to email that family was
+already taken. So a deployment being used for testing can still be chasing real
+parents on a schedule nobody is watching, which is what happened on 9 Dec 2026.
+
+**Where to set it, and it is not Vercel first.** The reminder pass runs on a
+schedule in **GitHub Actions**, not on Vercel — `sync.yml` → `sync-run.yml` →
+`sync:full-parallel`. So the setting that matters is a repository secret:
+
+1. **GitHub → Settings → Secrets and variables → Actions → New repository secret**,
+   name `SIGNOFF_PAUSE_REMINDERS`, value `true`. **The `env:` block in
+   `sync-run.yml` must also forward it** — a secret no line forwards is a setting
+   the operator believes they have set and the runner never sees. It is forwarded
+   as of 10 Dec 2026; check the file if reminders keep arriving.
+2. **Vercel → Project Settings → Environment Variables**, same name and value, then
+   redeploy. Nothing on Vercel sends a reminder on a schedule, but
+   `POST /api/sync-job?job=lesson-signoff` runs the reminder pass on demand, and
+   that route is the one way to reach it without Actions.
+3. **`.env`** in the repository root, for a CLI run from a clone. Local only.
+
+The scheduled workflow reads the workflow file from the **default branch**, so a
+change to `sync-run.yml` has to be merged before the secret has any effect.
+
+Then redeploy. The pass reports `skipped — lesson sign-off reminders is paused:
+SIGNOFF_PAUSE_REMINDERS is on`, which is deliberately different from "nothing was
+due": a paused pass must not read like a quiet one, or a flag set in one month is
+still holding back every reminder in the next.
+
+**Nothing else changes.** Lessons are still created from attendance, still listed
+in the approval queue, and an admin can still release one — to a typed address if
+`SIGNOFF_ALLOW_TEST_RECIPIENT` is on. While the flag is up, the only sign-off mail
+that can leave is one a human chose to send. Detection, Drive filing and the
+month-end report are untouched.
+
+**IT PAUSES, IT DOES NOT CANCEL — turning it OFF is the dangerous move.**
+`reminder_count` does not advance while it is on, so every step that falls due
+meanwhile is still due and goes out on the first pass after it comes down. Before
+removing it, count what is waiting:
+
+```sql
+select count(*) from lesson_signoff
+ where k_business = '<id>' and status = 'sent' and signed_at is null
+   and reminder_count < 3;
+```
+
+That is an upper bound on the emails the next pass may send — roughly one per
+lesson, because overdue steps are collapsed into a single reminder, not sent one
+after another. If that number is not one you are willing to send, the flag is not
+the tool: a reminder that must never be sent has to be stopped in the row, by
+advancing `reminder_count` or by moving the lesson out of `sent`.
+
+To resume, set it to `false` or remove the variable. An empty value is the
+default, which is **off** (reminders send) — the opposite default from the
+approval gate, because reminders are the intended behaviour and pausing them is
+the exception. A misspelling (`yes`, `on`) is a config error, not a quiet off.
 
 ---
 

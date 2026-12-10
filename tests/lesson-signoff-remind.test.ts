@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SignoffConfig } from '../src/config/schema.js';
+import type { AppConfig, SignoffConfig } from '../src/config/schema.js';
 import type { MailEnvelope, SmtpClient } from '../src/notify/smtp.js';
 import type { ReportLesson } from '../src/sync/lesson-signoff-remind.js';
 import {
@@ -18,6 +18,7 @@ import {
   wallClockMs,
 } from '../src/sync/lesson-signoff-remind.js';
 import { noLongerAttended } from '../src/sync/lesson-signoff.js';
+import { runLessonSignoffRemindPass } from '../src/sync/pass.js';
 import { fakePostgrest, type Row } from './helpers/fake-postgrest.js';
 
 const K_BUSINESS = '111111';
@@ -40,6 +41,7 @@ const SIGNOFF: SignoffConfig = {
   // lesson-signoff-approval.test.ts.
   requireApproval: false,
   allowTestRecipient: false,
+  pauseReminders: false,
   drive: {
     oauthHost: null,
     apiHost: null,
@@ -217,6 +219,83 @@ describe('processReminder', () => {
       'send-failed',
     );
     expect(f.writes.filter((w) => w.op === 'update')).toEqual([]);
+  });
+});
+
+describe('SIGNOFF_PAUSE_REMINDERS - no reminder to anybody (10 Dec 2026)', () => {
+  const at = (iso: string) => Date.parse(iso);
+  const PAUSED: SignoffConfig = { ...SIGNOFF, pauseReminders: true };
+
+  // The fixture is a lesson that IS due - the first assertion in this file
+  // proves the same row and the same instant send a reminder with the flag off.
+  // Pausing a row that was never going to be emailed would prove nothing.
+  it('sends nothing for a lesson that is otherwise due', async () => {
+    const f = fakePostgrest({ lesson_signoff: [sentLesson()], jotform_submission: [] });
+    const { smtp, sent } = fakeSmtp();
+
+    const r = await processReminder(f.db, smtp, PAUSED, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(r).toEqual({ kind: 'paused' });
+    expect(sent).toEqual([]);
+  });
+
+  // IT PAUSES, IT DOES NOT CANCEL. Were the count advanced - or the row touched
+  // at all - turning the flag off would resume a ladder whose missed steps had
+  // been silently spent, and the parent would never be chased for them.
+  it('leaves the row alone, so the step is still due when the flag goes off', async () => {
+    const f = fakePostgrest({ lesson_signoff: [sentLesson()], jotform_submission: [] });
+    const { smtp } = fakeSmtp();
+
+    await processReminder(f.db, smtp, PAUSED, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(f.writes).toEqual([]);
+    expect(f.tables.lesson_signoff?.[0]).toMatchObject({ reminder_count: 0 });
+
+    const after = fakeSmtp();
+    const r = await processReminder(f.db, after.smtp, SIGNOFF, ID, at('2026-11-04T16:00:00Z'));
+    expect(r).toEqual({ kind: 'sent', step: 1 });
+    expect(after.sent).toHaveLength(1);
+  });
+
+  // The override exists so a tester receives the form instead of the family.
+  // It is still a reminder, and the flag means NO reminder - including the ones
+  // that would have been harmless. A flag with an exception is a flag nobody
+  // can rely on to have stopped everything.
+  // THE PASS REFUSES FIRST, and that is a guarantee of its own: the operator is
+  // told the flag is why nothing went out. A pass that reported success while
+  // sending nothing reads, in queue-status, exactly like a pass with no reminder
+  // due - and the two must be told apart, or a flag set in one month is still
+  // quietly holding every reminder in the next.
+  //
+  // DEPS ARE EMPTY ON PURPOSE. Without the guard the pass builds an SMTP client
+  // and reaches for a database that is not there, so deleting it does not weaken
+  // this test - it breaks it loudly.
+  it('is refused by the pass before any client or queue exists', async () => {
+    const config = {
+      env: 'dev',
+      wl: { kBusiness: K_BUSINESS },
+      smtp: { host: 'smtp.example.test' },
+      signoff: { ...SIGNOFF, pauseReminders: true },
+    } as unknown as AppConfig;
+
+    const summary = await runLessonSignoffRemindPass(config, {});
+
+    expect(summary.state).toBe('skipped');
+    expect(summary.error).toContain('SIGNOFF_PAUSE_REMINDERS');
+    expect(summary).toMatchObject({ claimed: 0, done: 0, dead: 0, itemsRemaining: 0 });
+  });
+
+  it('stops a reminder addressed to a chosen test address too', async () => {
+    const f = fakePostgrest({
+      lesson_signoff: [sentLesson({ sent_to: 'tester@example.test' })],
+      jotform_submission: [],
+    });
+    const { smtp, sent } = fakeSmtp();
+
+    const r = await processReminder(f.db, smtp, PAUSED, ID, at('2026-11-04T16:00:00Z'));
+
+    expect(r).toEqual({ kind: 'paused' });
+    expect(sent).toEqual([]);
   });
 });
 

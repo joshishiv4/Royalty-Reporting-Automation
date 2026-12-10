@@ -52,6 +52,7 @@ const SIGNOFF: SignoffConfig = {
   // lesson-signoff-approval.test.ts.
   requireApproval: false,
   allowTestRecipient: false,
+  pauseReminders: false,
   drive: {
     oauthHost: 'oauth.example.test',
     apiHost: 'drive.example.test',
