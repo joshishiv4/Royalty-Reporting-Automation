@@ -28,6 +28,7 @@ const SIGNOFF: SignoffConfig = {
   // ON, because this file is about what happens behind the gate.
   requireApproval: true,
   allowTestRecipient: false,
+  pauseReminders: false,
   drive: {
     oauthHost: null,
     apiHost: null,

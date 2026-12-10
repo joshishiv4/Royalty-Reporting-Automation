@@ -550,13 +550,25 @@ lesson_signoff_remind
 seed     sent lessons with a step due (+3 d, +7 d, 09:00 three days before month
          end, studio time; steps < 2 d apart dropped)        → one queue item each
 handler  still sent? a submission for it unchecked? → wait 15 min
-         email SIGNOFF_TO the SAME link again → reminder_count = steps now due
+         email the recipient the SAME link again → reminder_count = steps now due
 ```
 
 They run concurrently, so a reminder handler re-reads the lesson and waits for any
 unchecked submission naming it — the signature may be in that submission.
 Reminders need detection: `lesson_signoff_remind` is `skipped` unless the Jotform API
 settings are set too.
+
+A reminder goes to `sent_to` when an admin chose an address, and otherwise to the
+mapped parent, **re-resolved on every step** so a corrected mapping redirects the
+rest of the ladder. Never to `SIGNOFF_TO`, which is phase 1's admin address and now
+receives only the month-end report and the filing alert.
+
+**`SIGNOFF_PAUSE_REMINDERS` stops the ladder entirely (10 Dec 2026).** On, the pass
+returns `skipped` before it builds an SMTP client or seeds anything, and
+`processReminder` refuses as well — two guards, because the approval gate covers the
+*first* email only and nothing else stands between this schedule and a real family.
+It **pauses**: `reminder_count` is not advanced, so the steps that fall due meanwhile
+go out when the flag comes down. The flag cannot cancel a reminder; only the row can.
 
 **The approval gate (task 044) sits inside `lesson_signoff_sync`, not beside it.**
 With `SIGNOFF_REQUIRE_APPROVAL` on — the default — `processLessonSignoff` writes the

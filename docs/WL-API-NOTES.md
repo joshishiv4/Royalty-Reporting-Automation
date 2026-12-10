@@ -886,6 +886,25 @@ status, new, flag, notes, updated_at, answers`.
   1,000. Polling hourly is 24 calls a day. The task 039 webhook adds one
   `GET /submission/{id}` per submission: ~500 a month, well inside it.
 
+- **A form over its quota still serves a 200 page, and it is not a link problem**
+  (seen 9 Dec 2026, on the free test account). The form URL resolved normally and
+  returned Jotform's own page reading "Form over quota. This form has exceeded its
+  allocated quota." — orange warning triangle, Jotform branding, a "Try Now" button.
+  Nothing distinguishes it from a broken link to the person who clicked it: the studio
+  reported the emailed URL as *incorrect*, and a parent reported she could not sign.
+  The URL was correct throughout.
+  - **The quota is the ACCOUNT's, not the form's.** Creating another form on the same
+    free account does not buy a fresh allowance, so "make a new test form" is not a
+    fix. The plan has to change, or the form has to move to another account.
+  - **Nothing on our side can see it.** The REST API answers normally while the form
+    page is dead, and the sync has no reason to look — it builds a link and mails it.
+    Discovered only when a customer replied. A reminder sent into this state is worse
+    than no reminder: it asks a family to sign and then shows them an error.
+  - `JOTFORM_FORM_ID` is what decides this, and it is pointed at whichever account
+    created the form. A developer's test form on a personal account, configured on a
+    deployment that emails real parents, puts real lesson details and real signatures
+    in that personal account.
+
 ### The form webhook (task 039, from the docs 26 Nov 2026 — not yet measured)
 
 - **Documented:** "The Webhooks integration has a 5-second request timeout by default",
