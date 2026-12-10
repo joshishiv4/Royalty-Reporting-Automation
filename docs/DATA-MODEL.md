@@ -1376,6 +1376,29 @@ is the figure the email showed, so while the gate is on it EXCLUDES held lessons
 the month's history does not record a missing signature nobody was asked for. The
 backlog is not stored anywhere; it is countable from `lesson_signoff` at any time.
 
+**And the roster counts it per student** (0090, 10 Dec 2026).
+`app.signoff_roster_rows` carries `held_lesson_count` and `held_since` — the
+attended lessons stuck behind a missing mapping — so the parent-mapping page can
+say which of its 131 students without a parent recorded is actually holding an
+email up. Measured the day it was built: **7 students, 12 lessons**, against 131
+rows all reading "No parent recorded".
+
+Two things about that count are decisions rather than mechanics.
+
+**It is zero for a student whose `state` is `ready`, whatever `skip_reason`
+still says.** The column records what was true when the lesson was processed and
+nothing rewrites it until `processLessonSignoff` runs again — with the sync
+workflow off, never. Of the 64 students holding a `no-parent` row that day, 57
+had been mapped since. The gate is applied once, inside `signoff_roster_rows`,
+beside the state it depends on, so the badge, the tab, the total and the
+ordering all read the same number and cannot contradict each other.
+
+**It ignores `k_business`.** The roster is built from the "SDC clients" member
+group, which has no notion of a business, so there is nothing to filter by. That
+is right for one studio and silently wrong for two, which is why 0090's guard
+raises if any single student ever holds lessons from more than one business. The
+answer then is a business parameter, not a filter invented at the call site.
+
 **The parent's first name is resolved, never stored** (0088, 3 Dec 2026). The
 sign-off email opens `Hello <first name>,`, and `signoff_parent_recipient`
 returns `parent_first_name` alongside the address — read live from

@@ -5,7 +5,9 @@ import type { SupabaseClient } from '../src/supabase/client.js';
 import {
   approvedUnsent,
   awaitingApproval,
+  awaitingMapping,
   releaseApprovedLesson,
+  studioToday,
   type ReleaseResult,
 } from '../src/sync/lesson-signoff-approval.js';
 import type { ParentMapping } from '../src/sync/lesson-signoff.js';
@@ -55,6 +57,7 @@ interface SignoffRow {
   readonly course_code: string;
   readonly fi_title: string | null;
   readonly sent_to: string | null;
+  readonly skip_reason: string | null;
 }
 
 function row(over: Partial<SignoffRow> = {}): SignoffRow {
@@ -72,6 +75,7 @@ function row(over: Partial<SignoffRow> = {}): SignoffRow {
     course_code: 'MUSIC FOR EVERYONE - LIVE PERFORMANCE INSTRUCTION - 60 MINUTES',
     fi_title: 'ISS',
     sent_to: null,
+    skip_reason: null,
     ...over,
   };
 }
@@ -111,12 +115,19 @@ function fakeDb(w: World) {
       // AND approved, awaitingApproval wants pending AND NOT approved. Both
       // filters are honoured here, because a fake that ignores one of them
       // cannot tell the two queues apart - and they are defined as opposites.
-      const pending = q.includes('status=eq.pending');
+      //
+      // The status is READ from the query rather than compared against
+      // 'pending', because awaitingMapping asks for 'skipped' and a fake that
+      // hard-codes one status would hand it the queue instead - passing while
+      // the filter it is meant to prove does nothing.
+      const status = eq(q, 'status');
+      const skipReason = eq(q, 'skip_reason');
       const approved = q.includes('approved_at=not.is.null');
       const unapproved = /(?:^|&)approved_at=is.null/.test(q);
       return w.signoff.filter(
         (r) =>
-          (!pending || r.status === 'pending') &&
+          (status === undefined || r.status === status) &&
+          (skipReason === undefined || r.skip_reason === skipReason) &&
           (!approved || r.approved_at !== null) &&
           (!unapproved || r.approved_at === null),
       );
@@ -460,6 +471,29 @@ describe('releaseApprovedLesson - the chosen recipient (task 045)', () => {
  * All three are fixed here - the fakes now assert what the client asserts, and
  * the queue reader is exercised rather than stubbed.
  */
+describe('studioToday - the date every age is counted from', () => {
+  // 02:30 UTC on the 10th is 21:30 on the 9th in New York. A page rendered on
+  // a UTC server at that moment must not age a lesson taught that evening as
+  // if a day had passed.
+  const LATE = new Date('2026-12-10T02:30:00.000Z');
+
+  it("answers with the studio's date, not the server's", () => {
+    expect(studioToday('America/New_York', LATE)).toBe('2026-12-09');
+  });
+
+  it('and the two genuinely differ at that moment', () => {
+    expect(studioToday('UTC', LATE)).toBe('2026-12-10');
+  });
+
+  it('pads a single-digit month and day, so the date sorts and parses', () => {
+    expect(studioToday('UTC', new Date('2026-01-05T12:00:00.000Z'))).toBe('2026-01-05');
+  });
+
+  it('puts the year first, whatever the runtime locale would print', () => {
+    expect(studioToday('UTC', new Date('2026-09-12T12:00:00.000Z'))).toBe('2026-09-12');
+  });
+});
+
 describe('awaitingApproval - the queue', () => {
   const waiting = () => world({ signoff: [row({ approved_at: null })] });
 
@@ -477,6 +511,32 @@ describe('awaitingApproval - the queue', () => {
       parent_email: 'parent@example.test',
       approved_at: null,
     });
+  });
+
+  // RUN IN THE STUDIO'S ZONE, not in whatever zone this machine is set to.
+  // The trap is that a local stamp put through a Date is read as UTC and lands
+  // on a different day - which happens in New York and does NOT happen on a
+  // machine set to UTC. Pinned, this test can fail; unpinned, it could not.
+  it('carries a sortable local date that does not shift the day', async () => {
+    const original = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      const { db } = fakeDb(
+        world({ signoff: [row({ approved_at: null, dtl_start_local: '2026-12-09T20:30:00' })] }),
+      );
+      const queue = await awaitingApproval(db, K_BUSINESS, SIGNOFF);
+      expect(queue[0]?.lesson_date_iso).toBe('2026-12-09');
+    } finally {
+      process.env.TZ = original;
+    }
+  });
+
+  it('reports no sortable date rather than a malformed one', async () => {
+    const { db } = fakeDb(
+      world({ signoff: [row({ approved_at: null, dtl_start_local: 'not a date' })] }),
+    );
+    const queue = await awaitingApproval(db, K_BUSINESS, SIGNOFF);
+    expect(queue[0]?.lesson_date_iso).toBeNull();
   });
 
   // THE BUG. A bounded queue cannot be read with selectAll, which sets its own
@@ -517,5 +577,152 @@ describe('awaitingApproval - the queue', () => {
     const { db } = fakeDb(world());
 
     expect(await awaitingApproval(db, K_BUSINESS, SIGNOFF)).toEqual([]);
+  });
+});
+
+describe('awaitingMapping - the lessons nobody can be sent', () => {
+  const held = (over: Partial<SignoffRow> = {}): SignoffRow =>
+    row({ status: 'skipped', skip_reason: 'no-parent', approved_at: null, ...over });
+
+  /** The held-back set with NOBODY mapped - the state the rows were written in. */
+  const nobodyMapped = (signoff: readonly SignoffRow[]) => world({ signoff, parents: {} });
+
+  it('returns a lesson whose student is still unmapped', async () => {
+    const { db } = fakeDb(nobodyMapped([held()]));
+    const out = await awaitingMapping(db, K_BUSINESS);
+    expect(out).toHaveLength(1);
+    expect(out[0]?.student_name).toBe('Test Student');
+    expect(out[0]?.lesson_date).toBe('Tuesday, November 24, 2026');
+    expect(out[0]?.lesson_time).toBe('5:30 PM');
+    expect(out[0]?.uid).toBe('stu');
+  });
+
+  it('asks for skipped and no-parent, and for this business', async () => {
+    const { db, queries } = fakeDb(nobodyMapped([held()]));
+    await awaitingMapping(db, K_BUSINESS);
+    const q = queries.find((x) => x.startsWith('lesson_signoff?')) ?? '';
+    expect(q).toContain('status=eq.skipped');
+    expect(q).toContain('skip_reason=eq.no-parent');
+    expect(q).toContain(`k_business=eq.${K_BUSINESS}`);
+  });
+
+  it('leaves the approval queue alone - a pending lesson is not in this list', async () => {
+    const { db } = fakeDb(nobodyMapped([row({ approved_at: null })]));
+    expect(await awaitingMapping(db, K_BUSINESS)).toHaveLength(0);
+  });
+
+  it('leaves a lesson skipped for any OTHER reason alone', async () => {
+    const { db } = fakeDb(nobodyMapped([held({ skip_reason: 'multiple-fi' }), held()]));
+    expect(await awaitingMapping(db, K_BUSINESS)).toHaveLength(1);
+  });
+
+  // ================== THE REASON THIS FUNCTION RESOLVES LIVE ==================
+  // `skip_reason` is what was true when the lesson was processed. The admin maps
+  // the parent afterwards and nothing rewrites the row until the sync next runs.
+  // On the dev database 57 of 64 students were in exactly this state - 103
+  // lessons of 115 - so a list built from the stored column alone sent admins to
+  // map parents who were already mapped.
+  // ===========================================================================
+  it('EXCLUDES a lesson whose student has been mapped since', async () => {
+    const { db } = fakeDb(world({ signoff: [held()], parents: { stu: MAPPED } }));
+    expect(await awaitingMapping(db, K_BUSINESS)).toHaveLength(0);
+  });
+
+  it('keeps the two sets apart in one read', async () => {
+    const { db } = fakeDb(
+      world({
+        signoff: [
+          held({ id: 'a', k_visit: 'a', uid: 'stu' }),
+          held({ id: 'b', k_visit: 'b', uid: 'other' }),
+        ],
+        parents: { stu: MAPPED },
+      }),
+    );
+    expect((await awaitingMapping(db, K_BUSINESS)).map((l) => l.uid)).toEqual(['other']);
+  });
+
+  // The SAME predicate the sync applies, not a second copy of it: a mapping that
+  // exists but may not sign is not a mapping as far as this list is concerned.
+  it('treats a relationship that may not sign as still unmapped', async () => {
+    const { db } = fakeDb(
+      world({ signoff: [held()], parents: { stu: { ...MAPPED, can_sign: false } } }),
+    );
+    expect(await awaitingMapping(db, K_BUSINESS)).toHaveLength(1);
+  });
+
+  it('treats a mapping with a blank address as still unmapped', async () => {
+    const { db } = fakeDb(
+      world({ signoff: [held()], parents: { stu: { ...MAPPED, parent_email: '  ' } } }),
+    );
+    expect(await awaitingMapping(db, K_BUSINESS)).toHaveLength(1);
+  });
+
+  it('looks a student up ONCE however many lessons they are holding', async () => {
+    const { db } = fakeDb(
+      nobodyMapped([
+        held({ id: 'a', k_visit: 'a' }),
+        held({ id: 'b', k_visit: 'b' }),
+        held({ id: 'c', k_visit: 'c' }),
+      ]),
+    );
+    await awaitingMapping(db, K_BUSINESS);
+    // Five lessons behind one missing mapping share one answer, and this set is
+    // lessons-per-student by nature - 115 rows were 64 students.
+    expect((db.rpc as unknown as { mock: { calls: unknown[] } }).mock.calls).toHaveLength(1);
+  });
+
+  // The lookups run in batches (MAPPING_LOOKUPS_AT_ONCE), so a set larger than
+  // one batch is where an off-by-one in the slicing would show: it would not
+  // fail loudly, it would hand one student ANOTHER student's answer. Twenty
+  // students, alternating, so every batch boundary falls between two opposites.
+  it('classifies every student correctly across batch boundaries', async () => {
+    const signoff: SignoffRow[] = [];
+    const parents: Record<string, ParentMapping> = {};
+    for (let i = 0; i < 20; i += 1) {
+      const uid = `stu-${String(i)}`;
+      signoff.push(held({ id: `l${String(i)}`, k_visit: `v${String(i)}`, uid, student_name: uid }));
+      if (i % 2 === 0) parents[uid] = { ...MAPPED, uid };
+    }
+    const { db } = fakeDb(world({ signoff, parents }));
+
+    const out = await awaitingMapping(db, K_BUSINESS);
+
+    expect(out).toHaveLength(10);
+    // Named, not just counted: a mis-sliced batch returns the right NUMBER.
+    expect(out.map((l) => l.uid)).toEqual(
+      ['1', '3', '5', '7', '9', '11', '13', '15', '17', '19'].map((n) => `stu-${n}`),
+    );
+    expect((db.rpc as unknown as { mock: { calls: unknown[] } }).mock.calls).toHaveLength(20);
+  });
+
+  it('keeps a lesson with no uid, which can never be resolved either way', async () => {
+    const { db } = fakeDb(world({ signoff: [held({ uid: null })], parents: { stu: MAPPED } }));
+    expect(await awaitingMapping(db, K_BUSINESS)).toHaveLength(1);
+  });
+
+  // Pinned to the studio's zone for the reason the queue's twin gives: on a
+  // machine set to UTC, a Date-parsed local stamp keeps its day and the broken
+  // version passes.
+  it('carries a sortable local date that does not shift the day', async () => {
+    const original = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      const { db } = fakeDb(nobodyMapped([held({ dtl_start_local: '2026-12-09T20:30:00' })]));
+      const out = await awaitingMapping(db, K_BUSINESS);
+      expect(out[0]?.lesson_date_iso).toBe('2026-12-09');
+    } finally {
+      process.env.TZ = original;
+    }
+  });
+
+  it('reports no date rather than a malformed one', async () => {
+    const { db } = fakeDb(nobodyMapped([held({ dtl_start_local: 'not a date' })]));
+    expect((await awaitingMapping(db, K_BUSINESS))[0]?.lesson_date_iso).toBeNull();
+  });
+
+  it('honours the limit it is given', async () => {
+    const { db, queries } = fakeDb(nobodyMapped([held()]));
+    await awaitingMapping(db, K_BUSINESS, 25);
+    expect(queries.find((x) => x.startsWith('lesson_signoff?')) ?? '').toContain('limit=25');
   });
 });

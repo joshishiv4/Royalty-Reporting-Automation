@@ -1,8 +1,8 @@
 # Status and plan
 
 Last updated **10 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 10 Dec update covers the reminders-paused
-entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
+than none, because it is believed. (The 10 Dec update covers the reminders-paused entry
+the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
 dropping its date, `0066`, copying it into `teacher_note`, `0067`, and one row per note,
@@ -1038,6 +1038,169 @@ why it is shaped that way.
 | Health views and RLS                    | ✅ applied + proven on the live DB (21 Aug 2026)          |
 
 ## In progress
+
+### The roster could not say which missing mapping mattered (10 Dec 2026)
+
+`/admin` says 131 of 218 students have no parent recorded. It could not say
+which of them is holding an email up, and that is the only part of the list that
+is urgent: measured the same day, **7 of those 131 students were holding 12
+attended lessons**. The other 124 are children nobody has taught yet. Given
+equal weight, the seven are invisible.
+
+Migration **0090** counts them in the query the roster already runs:
+`signoff_roster_rows` gains `held_lesson_count` and `held_since`,
+`signoff_admin_roster` a fourth filter (`waiting`), and
+`signoff_admin_roster_counts` two totals. The page gains a third tile, a
+**Lessons waiting** tab beside *Needs attention*, and a line under the state
+badge — *3 lessons waiting · since 6 Dec*. Those students sort first.
+
+**In SQL, not over HTTP.** The portal's other route to this fact is the royalty
+service, which resolves a mapping per student across the network and takes 3–6
+seconds (see the entry below). `lesson_signoff` is in `public`, beside the
+mirror the roster already joins, so this costs nothing.
+
+**Zero for a student who is ready, whatever `skip_reason` says.** The same trap
+task 047 fell into: of the 64 students holding a `no-parent` row that day, 57
+had been mapped since. The gate is applied once, inside `signoff_roster_rows`,
+so the badge, the tab, the total and the ordering cannot disagree — and the two
+screens name the same seven students.
+
+**`k_business` is ignored, and the migration says so out loud.** The roster is
+built from the "SDC clients" member group, which has no notion of a business.
+That is right for one studio and silently wrong for two, so 0090's guard raises
+if any one student ever holds lessons from more than one business.
+
+**NOT APPLIED. The SQL has never been run.** No database connection is
+available from the session that wrote it — `.env` carries a Supabase
+service-role key, not a Postgres URL — so the portal was built to degrade to
+nothing when the columns are absent, and every number above is a prediction
+computed from the same data by another route. **0089 is also recorded as never
+applied**, and 0090 replaces functions 0089 replaced: 0089 goes first. Task 048.
+
+### The lessons nobody could be sent were invisible (10 Dec 2026)
+
+A lesson whose student has no signable parent is recorded `status = 'skipped'`,
+`skip_reason = 'no-parent'`. That is still right - a lesson nobody can be sent
+must not sit in the pending set being retried hourly forever - but the approval
+queue reads `status = 'pending'`, so **those lessons appeared nowhere at all**.
+
+Measured on the dev database the day this was built: **115 attended lessons
+across 64 students**, 1-9 December, none of them visible to an admin. Five each
+for Saara Sachdev, William O'Brien and Will Cato. The page meanwhile said "No
+lesson is waiting for approval", which reads as nothing to do.
+
+`awaitingMapping` now reads that set and the route sends it as its own
+`unmapped` field. The approvals page draws it under the queue as **Waiting on a
+parent mapping**, grouped by student - the unit the admin acts on, because one
+mapping releases every lesson of that student's at once - ordered by how many
+lessons each is holding, each row linking to the pre-searched roster.
+
+**Read-only, deliberately.** No Send button, because there is no address to send
+to; that is why the row is in this list. The remedy is the mapping.
+
+**THE FIRST VERSION OF THIS WAS 89% WRONG, and it took one click to find out.**
+It trusted `skip_reason`. That column records what was true when the lesson was
+processed, and nothing rewrites it until `processLessonSignoff` next runs - which
+with the `sync` workflow off is never. The first student checked by hand,
+William O'Brien, read **Ready** on the roster, parent Bill O'Brien mapped, while
+five of his lessons sat under a heading saying nobody was mapped to sign for
+them.
+
+Measured straight afterwards, of the 64 students in that set:
+
+| | Students | Lessons |
+|---|---|---|
+| Already mapped - stale rows | **57** | **103** |
+| Genuinely need a mapping | **7** | **12** |
+
+So `awaitingMapping` resolves the mapping **live, per student**, through the
+same `chooseRecipient` the sync applies - one lookup per student, not per
+lesson. The already-mapped remainder is **simply not shown**. It was briefly
+reported as a count beside the list - "a further 103 lessons for 57 students
+already have a parent mapped" - and taken out again the same day: a line whose
+content is "nothing to do about these" earns no room on a page whose whole job
+is to show what needs doing. They are waiting on a sync run, not on a human.
+
+**Resolving live cost a second bug, found the same way.** 64 students meant 64
+round trips, one per student, and serially that took **18-20 seconds**. The
+portal allows a read 8, so the approvals page showed *"the royalty service did
+not answer"* about a service that was answering - the request was still in
+flight. Two changes, both measured:
+
+| width | 64 students |
+|---|---|
+| 1 (serial) | 18-20s |
+| 8 | 4.2s |
+| 16 | 3.1s |
+| **24** | **2.3s** |
+| 32 | 1.6s |
+
+The lookups now run 24 at a time, and the portal's queue read gets its own
+20-second budget instead of sharing the send's 8. A read doing real work must
+not be judged by a click's patience: the page is server-rendered, so a slow
+queue is a slow page load, and that is worth far more than a fast lie about an
+unreachable service. End to end the page now answers in **3-6 seconds**.
+
+The real fix would be fewer round trips. It is not available: the mapping lives
+in the portal's `app` schema, this client addresses `public`, and
+`signoff_parent_recipient` takes one student at a time.
+`signoff_admin_roster` would answer for all of them and is granted to
+`service_role`, but returns **0 rows** called that way - it is written for the
+portal's own session. A bulk recipient function in `public` is the answer if
+this gets slow again.
+
+The lesson generalises: **a stored reason is a measurement, not a fact.** Any
+read that acts on `skip_reason`, `status` or `sent_to` is reading what was true
+at write time, and this project writes those rows on a schedule that can be
+switched off.
+
+Still worth knowing: **the approval queue will grow by itself when the workflow
+is re-enabled.** Those 103 lessons promote to `pending` on the first run.
+
+### The approvals page said what, never how long (10 Dec 2026)
+
+Both halves of the page listed dates and nothing else, so "is this urgent"
+was arithmetic the admin did in their head, per row, against today's date. And
+the two halves looked alike - the queue had no heading at all, which made the
+section under it read as an afterthought rather than as the other half of the
+same question.
+
+What changed, and why each one is not decoration:
+
+- **An age on every row**, "waiting 1 day", "waiting 7 days". The number is the
+  thing being decided on; the date is how you would work it out.
+- **Two counts above both tables** - lessons ready to send, students blocked -
+  because the page's one job is to answer "what is waiting" on sight, and the
+  blocked count was previously only visible after scrolling past the queue.
+- **A heading and a count on the queue too**, so the two lists read as equals:
+  one you can act on, one you cannot.
+- **The testing banner made quiet.** It was the loudest thing on the page and
+  the least important of the three.
+- **The recipient address is no longer printed twice.** The name line fell back
+  to the address when a mapping carried no name, and then the muted line under
+  it repeated the same string - which is every typed-in parent, and was all
+  four queue rows on 10 Dec 2026.
+
+**THE AGE IS COUNTED FROM A DATE THE SERVICE SENDS, not from the portal's own
+clock**, and that is the only part of this that is a correctness question. The
+portal renders on a server set to UTC; the studio is five hours behind it. A
+page asking `new Date()` would age every row by an extra day for the last five
+hours of each studio day - including the lesson taught that very evening, which
+would be announced as waiting since yesterday. `studioToday` answers in
+`SIGNOFF_TIMEZONE` and the payload carries it as `as_of`; the portal only
+subtracts. An older service sends no such field and the portal then draws **no
+age at all**, because a missing age is a gap and a wrong one is a lie.
+
+**Two of the first nine mutation tests survived, and both were the test's
+fault, not the code's.** The dates are plain calendar dates, and reading one
+through a local `Date` is wrong only where a timezone offset or a
+daylight-saving change gets in the way - so on a machine set to UTC, or to
+Asia/Calcutta where this was written, the broken version agrees with the
+correct one every time and the test cannot fail. Both now pin a zone:
+`America/New_York` for the service's local-stamp slice, and a loop over four
+zones for the portal's day count, one of which (`Pacific/Auckland`) changes
+its clocks inside the measured window - local arithmetic reads 25 Sep to 5 Oct
+2026 as nine days there, and it is ten.
 
 ### The approvals queue never loaded, and nothing caught it (3 Dec 2026)
 
