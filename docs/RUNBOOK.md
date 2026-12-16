@@ -121,6 +121,7 @@ through the SMTP settings above.
 | `SIGNOFF_START_DATE` | coordinate | no        | `YYYY-MM-DD`, local lesson date; earlier lessons never get a sign-off. 2026-11-24 at go-live                                                                                                  |
 | `SIGNOFF_CLASSES`    | coordinate | no        | comma list; default: the seven families on the reimbursement price sheet - Music, DJ, Music Production, Media, Podcasting and Video Production For Everyone, and A Joyful Noise (30 Nov 2026) |
 | `SIGNOFF_GROUP`      | coordinate | no        | the WL client group that needs sign-offs; default `SDC Clients`                                                                                                                               |
+| `SIGNOFF_OPTION_ALIASES` | coordinate | no    | extra **WL name → form dropdown option** pairs, `WL name=Form option` separated by `\|` (HRRAFEBAV-190). **Adds to** the four built-in, studio-confirmed aliases and can override one; empty means those four alone; a pair missing a half is a **config error**. Only for names that differ by more than capitals, spaces and hyphens — those match on their own. Set it in GitHub secrets **and** Vercel (the approval route and the WL webhook build links too) |
 | `JOTFORM_FORM_HOST`  | coordinate | no        | `form.jotform.com`; a HIPAA or EU Jotform account serves forms from a different host                                                                                                          |
 | `JOTFORM_FORM_ID`    | coordinate | no        | the number in the master form's URL                                                                                                                                                           |
 | `JOTFORM_API_KEY`    | credential | yes       | Jotform → Settings → API. Phase 2 reads submissions with it (read-only use; a Read Access key is enough). Redacted from logs. Without it, signature detection and reminders report `skipped`  |
@@ -131,15 +132,53 @@ through the SMTP settings above.
 | `SIGNOFF_PAUSE_REMINDERS` | coordinate | no | **reminders off entirely (10 Dec 2026). OFF unless explicitly `true` or `1`** — while it is on, `lesson_signoff_remind` sends **no reminder to anybody** and reports `skipped` naming this flag, so a paused pass never reads like a quiet one. Nothing else changes: lessons are still created, still queued for approval, and an admin can still release one. The approval gate holds the **first** email only — reminders follow a `sent` row automatically and never consult `approved_at` — so this is the flag that makes a testing deployment safe. **It pauses, it does not cancel:** `reminder_count` does not advance, so every step that falls due meanwhile goes out on the first pass after the flag comes down. Turning it **off** is the dangerous move; §7 says what to count first. Default-off is the opposite reasoning from the two flags above — reminders are the intended behaviour, so an environment that has not heard of this setting must keep sending them. Testing scaffolding |
 | `PORTAL_SERVICE_TOKEN` | credential | yes | **the shared secret between the portal and this service** (task 044). The portal reads the approval queue and asks for an immediate send over `/api/signoff-approval` with it; it is the portal's `SIGNOFF_SERVICE_TOKEN`. Server-side only at both ends and never in a browser. Unset = that route answers 401 and the portal's approvals page says it is not configured — the gate still holds, and approved lessons still go out on the hourly release pass, because the approval is recorded in the database and not over HTTP. Rotate by setting the new value **here first**, then in the portal: this route also accepts `SYNC_TRIGGER_TOKEN`, so an overlap is not needed |
 
-**The master form's field unique names are code, not config**: `student`, `date`,
-`teacherName`, `courseCode`, `fi`, and a **hidden** `lessonId` (`JOTFORM_FIELDS` in
-[`src/sync/lesson-signoff.ts`](../src/sync/lesson-signoff.ts), read from the test form through
-the Jotform API on 25 Nov 2026). When `JOTFORM_FORM_ID` moves to the studio's real form, that
-form must use the same unique names — Jotform ignores an unknown prefill parameter silently,
-so a mismatch shows up only as an empty field on the parent's screen. For `lessonId` it shows
-up nowhere: the field is hidden, so a missing one is invisible until phase 2 cannot match a
-signature. Check it on the real form (Field Properties → Advanced → Hidden, unique name
-`lessonId`) before switching. **Hidden on the form is not hidden on the PDF**: Jotform's
+**The master form's field unique names and types are code, not config**
+(`JOTFORM_FIELDS` in [`src/sync/lesson-signoff.ts`](../src/sync/lesson-signoff.ts); the types
+since HRRAFEBAV-190, 16 Dec 2026). Set each in the form builder: the field's ⚙ → Advanced →
+Field Details → **Unique Name**.
+
+| Field | Jotform type | Unique name | Prefilled as | Required settings |
+| --- | --- | --- | --- | --- |
+| Student | Full Name | `student` | `student[first]`, `student[last]` | Required, Read-only; no prefix/middle/suffix |
+| Date | Date Picker | `date` | `date[month]`, `date[day]`, `date[year]` | Required, Read-only, format MM/DD/YYYY, **Default Date none**, past dates **allowed** |
+| Teacher Name | Dropdown | `teacherName` | the option's text | Required, Read-only, **no default option** |
+| Course Code | Dropdown | `courseCode` | the option's text | Required, Read-only, no default option |
+| FI | Dropdown | `fi` | the option's text | Required, Read-only, no default option |
+| Lesson Time | Time | `lessonTime` | `lessonTime[timeInput]` (`03:30`), `lessonTime[ampm]` | Required, Read-only, 12-hour, **typed input** (not 15-minute dropdowns), Default Time none |
+| (Lesson ID) | Short Text | `lessonId` | the lesson_signoff id | **Advanced → Hidden**, not required |
+| Signature | Signature | any | — | Required |
+
+Jotform ignores an unknown prefill parameter silently, so a wrong unique name shows up only as
+an empty field on the parent's screen — and, with every field required, as a form they cannot
+submit. For `lessonId` it shows up nowhere: the field is hidden, so a missing one is invisible
+until phase 2 cannot match a signature.
+
+**A dropdown is prefilled only by an EXACT, case-sensitive match with one of its options**
+(verified on the studio's form, 16 Dec 2026: `fi=Self Pay` left an FI dropdown whose option is
+`SELF PAY` on "Please Select"; `teacherName=kenyon smith` did not select "Kenyon Smith"). **The
+form's dropdown lists are therefore the studio's to edit and the code's to follow** (HRRAFEBAV-190,
+[`lesson-signoff-options.ts`](../src/sync/lesson-signoff-options.ts)): each pass that builds a link
+reads the three option lists from the form once (`GET /form/{id}/questions`, so it needs
+`JOTFORM_API_HOST` / `JOTFORM_API_KEY` from **the account that owns the form**), and names each WL
+value as the form's option — through an alias first, then ignoring capitals, spaces and hyphens
+(`Self Pay` → `SELF PAY`, `… - IN-HOME - …` → `… - IN HOME - …`). The signature check reads both
+sides the same way. WL's spelling stays in `lesson_signoff`, the sheet and the email.
+
+- **Aliases** cover names that differ by more than spelling: four built in, confirmed by the
+  studio 16 Dec 2026 — `Robert Sewall` → `Rob Sewall`, `METROPOLITAN` → `METDEV`,
+  `Brightway Living & Learning` → `BLL`, `Music Lee Inclided Guy` → `Music Lee Inclined Guy`.
+  Add more with `SIGNOFF_OPTION_ALIASES` (above) rather than a code change.
+- **A value the form has no option for HOLDS the lesson** as `missing-detail` (and the approval
+  queue shows it with no link) instead of sending a parent a required dropdown on "Please Select".
+  The fix is to add the option to the form, or an alias; the next hourly run sends it.
+- **If the option lists cannot be read** (no API settings, Jotform down, a key from another
+  account), nothing is held: links carry WL's text as before, and a missing option shows up as a
+  blank dropdown and a `mismatch` in the check. A key that answers `401` for the form is the usual
+  cause — the form must belong to the key's account.
+
+A dropdown with a **default option** is worse than an empty one: when the prefill misses, the
+default is submitted. The studio form's Teacher Name had defaulted to `Jared Feldman`; keep every
+dropdown's default empty. **Hidden on the form is not hidden on the PDF**: Jotform's
 default submission PDF prints a "Lesson ID" row. Once per form, create the PDF layout
 (Settings → Documents → Add a New Document → Start with Default → Next) and delete the
 Lesson ID row from the document only — the field must stay on the form. Done on the test

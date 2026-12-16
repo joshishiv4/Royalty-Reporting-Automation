@@ -83,6 +83,7 @@ jobs:
           SIGNOFF_START_DATE: ${{ secrets.SIGNOFF_START_DATE }}
           SIGNOFF_CLASSES: ${{ secrets.SIGNOFF_CLASSES }}
           SIGNOFF_GROUP: ${{ secrets.SIGNOFF_GROUP }}
+          SIGNOFF_OPTION_ALIASES: ${{ secrets.SIGNOFF_OPTION_ALIASES }}
           JOTFORM_FORM_HOST: ${{ secrets.JOTFORM_FORM_HOST }}
           JOTFORM_FORM_ID: ${{ secrets.JOTFORM_FORM_ID }}
           JOTFORM_API_HOST: ${{ secrets.JOTFORM_API_HOST }}

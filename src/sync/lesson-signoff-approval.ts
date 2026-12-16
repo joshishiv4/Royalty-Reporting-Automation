@@ -31,6 +31,7 @@ import {
   signoffEmail,
 } from './lesson-signoff.js';
 import { fieldsOf, type ReminderRow } from './lesson-signoff-remind.js';
+import { dropdownValues, unmatchedDropdowns } from './lesson-signoff-options.js';
 import type { SignoffConfig } from '../config/schema.js';
 import type { SmtpClient } from '../notify/smtp.js';
 import type { SupabaseClient } from '../supabase/client.js';
@@ -146,6 +147,12 @@ export async function releaseApprovedLesson(
 
   const fields = fieldsOf(row);
   if (fields === null) return { kind: 'missing-detail' };
+  // A teacher, course or FI the form has no option for: the parent would meet
+  // a blank required dropdown. Refused like a missing detail, nothing written -
+  // once the studio adds the option, the next release pass sends it.
+  if (unmatchedDropdowns(dropdownValues(fields), signoff).length > 0) {
+    return { kind: 'missing-detail' };
+  }
 
   // The greeting names the PARENT even when `sent_to` redirects the delivery:
   // task 045's whole point is that a test send is the real email, with only the
@@ -320,10 +327,14 @@ export async function awaitingApproval(
       // what will actually be emailed.
       parent_email: 'email' in recipient ? recipient.email : null,
       relationship_type: mapping?.relationship_type ?? null,
-      // Null rather than a broken link when a snapshotted field is missing. The
-      // row still appears, because a lesson the admin cannot release is still
-      // something they need to see.
-      url: fields === null ? null : buildPrefillUrl(signoff, fields),
+      // Null rather than a broken link when a snapshotted field is missing, or
+      // when the form has no option for one of its dropdowns (the send would
+      // refuse it as missing-detail). The row still appears, because a lesson
+      // the admin cannot release is still something they need to see.
+      url:
+        fields === null || unmatchedDropdowns(dropdownValues(fields), signoff).length > 0
+          ? null
+          : buildPrefillUrl(signoff, fields),
       approved_at: row.approved_at,
     });
   }

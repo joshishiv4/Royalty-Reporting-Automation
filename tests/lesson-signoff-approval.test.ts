@@ -209,7 +209,9 @@ describe('releaseApprovedLesson - the send', () => {
     // THE SAME LINK the admin approved, because it is built from the row's own
     // id by the same builder the first send uses - not rebuilt from anything
     // the queue or the portal passed along.
-    expect(sent[0]?.text).toContain(`&fi=ISS&lessonId=${LESSON_ID}`);
+    expect(sent[0]?.text).toContain(
+      `&fi=ISS&lessonTime%5BtimeInput%5D=05%3A30&lessonTime%5Bampm%5D=PM&lessonId=${LESSON_ID}`,
+    );
     // `status=eq.pending` in the filter: two runs racing cannot both send.
     expect(updates).toEqual([
       {
@@ -368,7 +370,9 @@ describe('releaseApprovedLesson - the chosen recipient (task 045)', () => {
     // Nothing else moved. That is the point of running the real flow: the
     // tester receives the message the parent would have received.
     expect(sent[0]?.text).toContain("Test Student's lesson on Tuesday, November 24, 2026");
-    expect(sent[0]?.text).toContain(`&fi=ISS&lessonId=${LESSON_ID}`);
+    expect(sent[0]?.text).toContain(
+      `&fi=ISS&lessonTime%5BtimeInput%5D=05%3A30&lessonTime%5Bampm%5D=PM&lessonId=${LESSON_ID}`,
+    );
   });
 
   // THE CRITERION. A deployment that does not allow a chosen recipient refuses
@@ -494,6 +498,44 @@ describe('studioToday - the date every age is counted from', () => {
   });
 });
 
+// HRRAFEBAV-190: the studio form's dropdown options, read from Jotform per request.
+describe("the form's dropdown options, at release and in the queue", () => {
+  const COURSE = 'MUSIC FOR EVERYONE - LIVE PERFORMANCE INSTRUCTION - 60 MINUTES';
+  const options = (teacherName: string[]) =>
+    ({
+      ...SIGNOFF,
+      formOptions: { teacherName, courseCode: [COURSE], fi: ['ISS'] },
+    }) as SignoffConfig;
+
+  it('refuses to send an approved lesson whose teacher the form has no option for', async () => {
+    const { db, updates } = fakeDb(world());
+    const { smtp, sent } = fakeSmtp();
+    expect(
+      await releaseApprovedLesson(db, smtp, options(['Somebody Else']), LESSON_ID, NOW),
+    ).toEqual({ kind: 'missing-detail' });
+    expect(sent).toEqual([]);
+    // Nothing written: the approval stands, and adding the option releases it.
+    expect(updates).toEqual([]);
+  });
+
+  it("sends with the form's spelling when the option exists", async () => {
+    const { db } = fakeDb(world());
+    const { smtp, sent } = fakeSmtp();
+    expect(
+      await releaseApprovedLesson(db, smtp, options(['TEST TEACHER']), LESSON_ID, NOW),
+    ).toEqual({ kind: 'sent' });
+    expect(sent[0]?.text).toContain('teacherName=TEST%20TEACHER');
+  });
+
+  // The admin must not be offered a link that would reach the parent blank.
+  it('shows no link in the queue for a lesson the send would refuse', async () => {
+    const { db } = fakeDb(world({ signoff: [row({ approved_at: null })] }));
+    const queue = await awaitingApproval(db, K_BUSINESS, options(['Somebody Else']));
+    expect(queue).toHaveLength(1);
+    expect(queue[0]?.url).toBeNull();
+  });
+});
+
 describe('awaitingApproval - the queue', () => {
   const waiting = () => world({ signoff: [row({ approved_at: null })] });
 
@@ -560,7 +602,9 @@ describe('awaitingApproval - the queue', () => {
 
     // The SAME builder the send uses: a second builder in the portal could
     // drift, and then the admin approves a link that is not the one emailed.
-    expect(queue[0]?.url).toContain(`&fi=ISS&lessonId=${LESSON_ID}`);
+    expect(queue[0]?.url).toContain(
+      `&fi=ISS&lessonTime%5BtimeInput%5D=05%3A30&lessonTime%5Bampm%5D=PM&lessonId=${LESSON_ID}`,
+    );
   });
 
   it('lists a lesson with nobody mapped rather than hiding it', async () => {

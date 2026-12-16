@@ -6,6 +6,7 @@ import { WlClient } from '../wl/client.js';
 import { WL_PATHS } from '../wl/endpoint.js';
 import { parseVisitElement, writeClientSession } from './client-sessions.js';
 import { acquireJobLock, releaseJobLock } from './job-state.js';
+import { withFormOptions } from './lesson-signoff-options.js';
 import {
   ID_VISIT_ATTENDED,
   isSignoffCandidate,
@@ -138,6 +139,12 @@ export interface AppointmentEventDeps {
   readonly kBusiness: string;
   readonly lock: SignoffLock;
   readonly now?: () => number;
+  /**
+   * The sign-off config with the form's dropdown options read in
+   * (HRRAFEBAV-190), asked for only once a lesson is about to be processed - an
+   * event that goes nowhere costs no Jotform call. Absent means `signoff` as it is.
+   */
+  readonly signoffForLinks?: () => Promise<SignoffConfig>;
 }
 
 export type AppointmentEventResult =
@@ -193,10 +200,12 @@ export async function processAppointmentEvent(
 
   if (!(await deps.lock.acquire())) return { kind: 'lock-busy' };
   try {
+    const signoff =
+      deps.signoffForLinks === undefined ? deps.signoff : await deps.signoffForLinks();
     const result = await processLessonSignoff(
       deps.db,
       deps.smtp,
-      deps.signoff,
+      signoff,
       deps.kBusiness,
       kVisit,
       iso(),
@@ -219,5 +228,6 @@ export function appointmentEventDepsFor(
     signoff: config.signoff,
     kBusiness: config.wl.kBusiness,
     lock: signoffJobLock(db, config.wl.kBusiness),
+    signoffForLinks: async () => (await withFormOptions(config)).signoff,
   };
 }
