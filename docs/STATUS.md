@@ -1,7 +1,7 @@
 # Status and plan
 
 Last updated **16 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 16 Dec updates cover the studio-form fields entry, the PDF-names entry and the blank-approvals-page entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
+than none, because it is believed. (The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
 the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
@@ -33,6 +33,28 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 **What is left is the calculation itself.** Everything above is input. The royalty
 number — the thing the project is named for — has not been written. See "Not
 started" below.
+
+
+### The approvals queue is read a page at a time, 16 Dec 2026 - written, not deployed, portal half on its own branch
+
+/admin/approvals asked the service for the whole queue in one read: up to 200 lessons, each student's
+parent resolved before the answer, so the page's speed was the backlog's size. PR #83 made each lookup
+once per student and parallel; this makes the read the size of a page instead.
+
+- `GET /api/signoff-approval?page=N&limit=M` - one page (25 by default, at most 100), ordered
+  `dt_start_utc, id` so lessons sharing a 5:30 PM slot cannot land on two pages or none. Only that
+  page's students are resolved.
+- With it: `total` (the whole queue - the tile said **200** while **221** waited, because it counted the
+  rows it was sent), `page`, `page_size` and `oldest_lesson_date_iso` (`awaitingApprovalSummary`: a
+  `count=exact` and a one-row read, no parent lookups).
+- **No `page`, no change**: the first 200 and none of the new fields, so the live portal keeps working
+  between the two deploys. Deploy this first.
+- New `SupabaseClient.count` - PostgREST's total from Content-Range; a missing total throws, never 0.
+- Tests: paging, tie-break order, page past the end, whole-queue summary, empty and malformed cases;
+  the route's paged/unpaged answers and `readPaging`'s leniency; `count`'s header handling. Eleven
+  mutations, each red.
+
+**Not done:** the portal half (`spin-dj-pathways`, branch `features/approvals-paging`); nothing deployed.
 
 ### The approvals page went blank behind a 23-second read, 16 Dec 2026 - fixed, not deployed
 
