@@ -1,7 +1,7 @@
 # Status and plan
 
 Last updated **16 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 16 Dec updates cover the studio-form fields entry and the PDF-names entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
+than none, because it is believed. (The 16 Dec updates cover the studio-form fields entry, the PDF-names entry and the blank-approvals-page entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
 the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
@@ -33,6 +33,55 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 **What is left is the calculation itself.** Everything above is input. The royalty
 number — the thing the project is named for — has not been written. See "Not
 started" below.
+
+### The approvals page went blank behind a 23-second read, 16 Dec 2026 - fixed, not deployed
+
+**The studio could not see its queue at all.** Every load of `/admin/approvals` logged
+`signoff_queue { outcome: 'unreachable' }` and drew the red banner instead of the lessons.
+`unreachable` is the narrowest of the portal's four outcomes — it means the `fetch` itself
+threw, not that anything answered badly — and the service was answering: probed from
+outside, `royalty-reporting-psi.vercel.app` resolved and returned 401 to an unauthenticated
+call in **1.08s**. The same call with the portal's own token took **23.25s** and returned
+200. The portal aborts at 20.
+
+So nothing was down, misconfigured or refusing. `SIGNOFF_SERVICE_URL` was right,
+the token matched, DNS was fine. The read had simply become slower than the page
+that waits on it.
+
+**The cause was a loop, and the loop was a known one.** `awaitingApproval` awaited
+`parentMapping` per row and then `personName` per row, one after another, inside the same
+`for`. The 10 Dec work that found exactly this problem in `awaitingMapping` — 64 students,
+18–20s serially — fixed that reader and **left this one serial**, because the queue was
+short at the time. With the approval gate on and nobody releasing lessons, the queue grew
+to the 200-row cap:
+
+| | |
+|---|---|
+| lessons waiting (the `QUEUE_LIMIT` cap, so the real backlog is ≥ this) | **200** |
+| distinct students behind them | **75** |
+| students needing a mapping (`unmapped_count`) | 21 |
+| round trips, worst case, before | up to **400**, serial |
+
+**The unit was wrong, not just the concurrency.** A student's mapping is one answer
+however many lessons they are holding, and a guardian's name is one answer however many
+children they sign for. Resolving per student and per parent cuts 400 lookups to 75 plus a
+handful, and `resolveInBatches` — now shared with `awaitingMapping` rather than copied —
+runs them 24 at a time. Four waves instead of four hundred queued calls.
+
+**One loop in two places is how one of them stays broken**, which is the lesson worth
+keeping: the batching existed, was correct, was commented with its own measurements, and
+was three hundred lines away from the loop that needed it.
+
+`api/signoff-approval.ts` also gains `maxDuration: 60` in `vercel.json` — it was the only
+API route missing one, and the heaviest read was the one running on the default.
+
+Proved by mutation: putting either lookup back in the row loop, widening the wave to
+everything at once, dropping the null-uid guard, or removing the parent dedupe each turns
+the suite red.
+
+**NOT DEPLOYED.** The approvals page stays blank until this reaches
+`royalty-reporting-psi`. Nothing is lost meanwhile — the lessons are in the database and
+the gate still holds; they cannot be seen or released.
 
 ### Signed PDFs filed under the studio's names, 16 Dec 2026 - written, not deployed (HRRAFEBAV-191)
 
