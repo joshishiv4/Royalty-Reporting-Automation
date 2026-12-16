@@ -60,6 +60,19 @@ const optionalText = z
   .optional()
   .transform((v) => (v === undefined || v.length === 0 ? undefined : v));
 
+/**
+ * WL names the studio's Jotform spells differently - confirmed by the studio,
+ * 16 Dec 2026 (HRRAFEBAV-190). Left: WellnessLiving. Right: the form's option.
+ * SIGNOFF_OPTION_ALIASES adds to these.
+ */
+export const DEFAULT_OPTION_ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ['Robert Sewall', 'Rob Sewall'],
+  ['METROPOLITAN', 'METDEV'],
+  ['Brightway Living & Learning', 'BLL'],
+  // WL's spelling of this FI group carries a typo; the form's is the real name.
+  ['Music Lee Inclided Guy', 'Music Lee Inclined Guy'],
+];
+
 /** WL region ids are small positive integers; they arrive as strings. */
 const positiveIntFromString = filledIn
   .refine((v) => /^\d+$/.test(v), { message: 'must be a whole number' })
@@ -367,6 +380,34 @@ export const runtimeOptionsSchema = z.object({
    */
   SIGNOFF_GROUP: optionalText.transform((v) => v ?? 'SDC Clients'),
   /**
+   * WL's name for a teacher, course or FI -> the studio form's name for the same
+   * thing (HRRAFEBAV-190), for the ones that differ by more than capitals,
+   * spacing and hyphens (those are matched without help). Pairs as
+   * `WL name=Form option`, separated by `|`.
+   *
+   * THE DEFAULT IS ALWAYS APPLIED, and this ADDS to it or overrides one of its
+   * entries - the four the studio confirmed on 16 Dec 2026. Empty means the
+   * default alone; a pair without both halves is a config error rather than a
+   * quietly ignored mapping.
+   */
+  SIGNOFF_OPTION_ALIASES: optionalText
+    .refine(
+      (v) =>
+        v === undefined ||
+        v.split('|').every((pair) => /^[^=]*[^=\s][^=]*=[^=]*[^=\s][^=]*$/.test(pair.trim())),
+      {
+        message: 'SIGNOFF_OPTION_ALIASES must be "WL name=Form option" pairs separated by "|"',
+      },
+    )
+    .transform((v) => {
+      const pairs = new Map<string, string>(DEFAULT_OPTION_ALIASES);
+      for (const pair of v === undefined ? [] : v.split('|')) {
+        const [from, to] = pair.split('=');
+        pairs.set((from as string).trim(), (to as string).trim());
+      }
+      return [...pairs] as ReadonlyArray<readonly [string, string]>;
+    }),
+  /**
    * The host the Jotform form is served from - `form.jotform.com` normally, a
    * different one on Jotform's HIPAA or EU servers. Configuration, like every host.
    */
@@ -563,6 +604,18 @@ export interface SignoffConfig {
   readonly eligibleGroup: string;
   readonly formHost: string | null;
   readonly formId: string | null;
+  /**
+   * `[WL name, form option]` pairs for names the form spells differently
+   * (SIGNOFF_OPTION_ALIASES plus the confirmed defaults). Optional so a config
+   * built by hand - a test - needs none.
+   */
+  readonly optionAliases?: ReadonlyArray<readonly [string, string]>;
+  /**
+   * The form's dropdown options by field unique name, read from Jotform at the
+   * start of a run (lesson-signoff-options.ts). NOT from the environment: null or
+   * absent means "not read", and links then carry WL's text unchanged.
+   */
+  readonly formOptions?: Readonly<Record<string, readonly string[]>> | null;
   /** Jotform REST API host (phase 2). */
   readonly apiHost: string | null;
   /** Jotform API key (phase 2). A credential. */

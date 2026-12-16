@@ -16,6 +16,7 @@ import {
   missingSignoffSettings,
   processLessonSignoff,
   signoffEmail,
+  splitStudentName,
   type ParentMapping,
 } from '../src/sync/lesson-signoff.js';
 
@@ -152,17 +153,63 @@ describe('buildPrefillUrl', () => {
     teacherName: 'Test Teacher',
     courseCode: 'MUSIC FOR EVERYONE - 60 MINUTES',
     fiTitle: 'F.R.E.E. Services',
+    lessonStartLocal: '2026-10-30 17:30:00',
     lessonId: '0b6f2a1e-7c3d-4e5f-9a8b-1c2d3e4f5a6b',
   };
 
-  it('uses the form unique names and %20 encoding, host and id from config', () => {
-    const url = buildPrefillUrl(SIGNOFF, fields);
-    expect(url).toBe(
-      'https://form.example.test/42?student=Test%20Student' +
-        '&date=Friday%2C%20October%2030%2C%202026&teacherName=Test%20Teacher' +
+  /** The link's query as name -> value, decoded, in order. */
+  const query = (url: string): [string, string][] => [...new URL(url).searchParams.entries()];
+
+  // The exact string, once: the parameter forms below are the ones verified by
+  // opening prefilled links on the studio's form on 16 Dec 2026, and the
+  // brackets are percent-encoded because an email client may not keep them raw.
+  it('writes each field in the shape the studio form prefills from', () => {
+    expect(buildPrefillUrl(SIGNOFF, fields)).toBe(
+      'https://form.example.test/42?student%5Bfirst%5D=Test&student%5Blast%5D=Student' +
+        '&date%5Bmonth%5D=10&date%5Bday%5D=30&date%5Byear%5D=2026' +
+        '&teacherName=Test%20Teacher' +
         '&courseCode=MUSIC%20FOR%20EVERYONE%20-%2060%20MINUTES&fi=F.R.E.E.%20Services' +
+        '&lessonTime%5BtimeInput%5D=05%3A30&lessonTime%5Bampm%5D=PM' +
         '&lessonId=0b6f2a1e-7c3d-4e5f-9a8b-1c2d3e4f5a6b',
     );
+  });
+
+  it('sends a dropdown value verbatim - case included, since the form matches it exactly', () => {
+    const q = new Map(query(buildPrefillUrl(SIGNOFF, fields)));
+    expect(q.get('fi')).toBe('F.R.E.E. Services');
+    expect(q.get('courseCode')).toBe('MUSIC FOR EVERYONE - 60 MINUTES');
+    expect(q.get('teacherName')).toBe('Test Teacher');
+  });
+
+  it('builds the date from the local start, zero-padded, never from the sentence', () => {
+    const q = new Map(
+      query(buildPrefillUrl(SIGNOFF, { ...fields, lessonStartLocal: '2027-01-05T09:05:00' })),
+    );
+    expect([q.get('date[month]'), q.get('date[day]'), q.get('date[year]')]).toEqual([
+      '01',
+      '05',
+      '2027',
+    ]);
+  });
+
+  it.each([
+    ['2026-10-30 00:05:00', '12:05', 'AM'],
+    ['2026-10-30 09:00:00', '09:00', 'AM'],
+    ['2026-10-30 12:00:00', '12:00', 'PM'],
+    ['2026-10-30 15:30:00', '03:30', 'PM'],
+    ['2026-10-30 23:45:00', '11:45', 'PM'],
+  ])('writes %s as %s %s on the 12-hour Time field', (start, time, ampm) => {
+    const q = new Map(query(buildPrefillUrl(SIGNOFF, { ...fields, lessonStartLocal: start })));
+    expect(q.get('lessonTime[timeInput]')).toBe(time);
+    expect(q.get('lessonTime[ampm]')).toBe(ampm);
+  });
+
+  it('splits the name into the Full Name field: first word, then the rest', () => {
+    const q = new Map(
+      query(buildPrefillUrl(SIGNOFF, { ...fields, studentName: 'Ana  de la Cruz' })),
+    );
+    expect(q.get('student[first]')).toBe('Ana');
+    expect(q.get('student[last]')).toBe('de la Cruz');
   });
 
   // Two lessons on one day can have identical visible fields; the hidden
@@ -172,8 +219,65 @@ describe('buildPrefillUrl', () => {
     expect(() => buildPrefillUrl(SIGNOFF, { ...fields, lessonId: '  ' })).toThrow(/lessonId/);
   });
 
+  // A link with no date or time would reach the parent with those fields empty
+  // and both required - a form they cannot submit.
+  it('refuses to build a link without a readable lesson start', () => {
+    expect(() => buildPrefillUrl(SIGNOFF, { ...fields, lessonStartLocal: 'not a date' })).toThrow(
+      /lessonStartLocal/,
+    );
+  });
+
   it('refuses to build a link with no form configured', () => {
     expect(() => buildPrefillUrl({ formHost: null, formId: '42' }, fields)).toThrow();
+  });
+
+  // HRRAFEBAV-190: the dropdown prefill is case-sensitive, so the link carries
+  // the FORM's option for each WL value - by alias, capitals or hyphen.
+  it("names each dropdown value as the form's option", () => {
+    const q = new Map(
+      query(
+        buildPrefillUrl(
+          {
+            ...SIGNOFF,
+            formOptions: {
+              teacherName: ['Rob Sewall'],
+              courseCode: ['MUSIC FOR EVERYONE - IN HOME - 60 MINUTES'],
+              fi: ['F.R.E.E. SERVICES'],
+            },
+            optionAliases: [['Robert Sewall', 'Rob Sewall']],
+          },
+          {
+            ...fields,
+            teacherName: 'Robert Sewall',
+            courseCode: 'MUSIC FOR EVERYONE - IN-HOME - 60 MINUTES',
+          },
+        ),
+      ),
+    );
+    expect(q.get('teacherName')).toBe('Rob Sewall');
+    expect(q.get('courseCode')).toBe('MUSIC FOR EVERYONE - IN HOME - 60 MINUTES');
+    expect(q.get('fi')).toBe('F.R.E.E. SERVICES');
+  });
+
+  it('sends the WL text when the form has no option for it - the senders hold such a lesson first', () => {
+    const q = new Map(
+      query(buildPrefillUrl({ ...SIGNOFF, formOptions: { fi: ['HALO'] } }, fields)),
+    );
+    expect(q.get('fi')).toBe('F.R.E.E. Services');
+  });
+});
+
+describe('splitStudentName', () => {
+  it('keeps a one-word name whole, in the first box', () => {
+    expect(splitStudentName('Cher')).toEqual({ first: 'Cher', last: '' });
+  });
+
+  it('trims and collapses spacing', () => {
+    expect(splitStudentName('  Test   Student ')).toEqual({ first: 'Test', last: 'Student' });
+  });
+
+  it('gives an empty name two empty boxes', () => {
+    expect(splitStudentName('   ')).toEqual({ first: '', last: '' });
   });
 });
 
@@ -417,8 +521,12 @@ describe('processLessonSignoff', () => {
     // dropped the block (3 Dec 2026), so this asserts the parent can still see
     // WHICH lesson is being confirmed.
     expect(sent[0]?.text).toContain("Test Student's lesson on Tuesday, November 24, 2026");
-    expect(sent[0]?.text).toContain('https://form.example.test/42?student=Test%20Student');
-    expect(sent[0]?.text).toContain(`&fi=ISS&lessonId=${SIGNOFF_ID}`);
+    expect(sent[0]?.text).toContain(
+      'https://form.example.test/42?student%5Bfirst%5D=Test&student%5Blast%5D=Student',
+    );
+    expect(sent[0]?.text).toContain(
+      `&fi=ISS&lessonTime%5BtimeInput%5D=05%3A30&lessonTime%5Bampm%5D=PM&lessonId=${SIGNOFF_ID}`,
+    );
     // Only a still-pending row is flipped: never overwrite a later state.
     expect(updates).toEqual([
       {
@@ -486,6 +594,58 @@ describe('processLessonSignoff', () => {
     const { smtp, sent } = fakeSmtp();
     expect(await run(db, smtp)).toEqual({ kind: 'skipped', reason: 'missing-detail' });
     expect(sent).toEqual([]);
+  });
+
+  // HRRAFEBAV-190: the studio form's dropdowns, read from Jotform for the run.
+  describe("with the form's dropdown options read", () => {
+    const COURSE = 'MUSIC FOR EVERYONE - LIVE PERFORMANCE INSTRUCTION - 60 MINUTES';
+    const withOptions = (formOptions: SignoffConfig['formOptions']) =>
+      ({ ...SIGNOFF, formOptions }) as SignoffConfig;
+    const runWith = (db: SupabaseClient, smtp: SmtpClient, signoff: SignoffConfig) =>
+      processLessonSignoff(db, smtp, signoff, K_BUSINESS, 'v1', '2026-11-25T10:00:00.000Z');
+
+    it("sends each dropdown in the form's own spelling", async () => {
+      const { db } = fakeDb(world());
+      const { smtp, sent } = fakeSmtp();
+      const signoff = withOptions({
+        teacherName: ['TEST TEACHER'],
+        courseCode: [COURSE],
+        fi: ['iss'],
+      });
+      expect(await runWith(db, smtp, signoff)).toEqual({ kind: 'sent' });
+      expect(sent[0]?.text).toContain('teacherName=TEST%20TEACHER');
+      expect(sent[0]?.text).toContain('&fi=iss&');
+    });
+
+    // A parent would meet a required dropdown on "Please Select". Held until the
+    // option is added to the form - the hourly sweep re-evaluates skipped rows.
+    it('holds a lesson whose teacher the form has no option for, and sends nothing', async () => {
+      const { db, upserts } = fakeDb(world());
+      const { smtp, sent } = fakeSmtp();
+      const signoff = withOptions({
+        teacherName: ['Somebody Else'],
+        courseCode: [COURSE],
+        fi: ['ISS'],
+      });
+      expect(await runWith(db, smtp, signoff)).toEqual({
+        kind: 'skipped',
+        reason: 'missing-detail',
+      });
+      expect(sent).toEqual([]);
+      // The row is still WL's spelling - only the link speaks the form's.
+      expect(upserts[0]).toMatchObject({
+        status: 'skipped',
+        skip_reason: 'missing-detail',
+        teacher_name: 'Test Teacher',
+      });
+    });
+
+    it('holds nothing when the options could not be read', async () => {
+      const { db } = fakeDb(world());
+      const { smtp, sent } = fakeSmtp();
+      expect(await runWith(db, smtp, withOptions(null))).toEqual({ kind: 'sent' });
+      expect(sent).toHaveLength(1);
+    });
   });
 
   it('leaves the row pending when the email fails, so the next run retries it', async () => {
@@ -661,6 +821,7 @@ describe('the sign-off email a parent receives', () => {
       studentName: 'Test Student',
       lessonDate: 'Tuesday, November 24, 2026',
       lessonTime: '5:30 PM',
+      lessonStartLocal: '2026-11-24 17:30:00',
       teacherName: 'Test Teacher',
       courseCode: 'MUSIC FOR EVERYONE',
       fiTitle: 'ISS',
@@ -728,6 +889,7 @@ describe('the sign-off email a parent receives', () => {
       studentName: 'Test Student',
       lessonDate: 'Tuesday, November 24, 2026',
       lessonTime: '5:30 PM',
+      lessonStartLocal: '2026-11-24 17:30:00',
       teacherName: 'Test Teacher',
       courseCode: 'MUSIC FOR EVERYONE',
       fiTitle: 'ISS',
@@ -747,6 +909,7 @@ describe('the sign-off email a parent receives', () => {
       studentName: 'Bobby <b>Tables</b>',
       lessonDate: 'Tuesday, November 24, 2026',
       lessonTime: '5:30 PM',
+      lessonStartLocal: '2026-11-24 17:30:00',
       teacherName: 'Test Teacher',
       courseCode: 'MUSIC FOR EVERYONE',
       fiTitle: 'ISS',
@@ -767,6 +930,7 @@ describe('the sign-off email a parent receives', () => {
       studentName: 'Test Student',
       lessonDate: 'Tuesday, November 24, 2026',
       lessonTime: '5:30 PM',
+      lessonStartLocal: '2026-11-24 17:30:00',
       teacherName: 'Test Teacher',
       courseCode: 'MUSIC FOR EVERYONE',
       fiTitle: 'ISS',

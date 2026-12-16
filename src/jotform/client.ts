@@ -1,8 +1,9 @@
 /**
  * A small, read-only Jotform REST client (task 038, phase 2).
  *
- * IT ONLY READS: a form's submissions (the hourly check) and one submission by id
- * (the webhook, task 039). No create, edit or delete surface - the sign-off flow
+ * IT ONLY READS: a form's submissions (the hourly check), one submission by id
+ * (the webhook, task 039) and a form's questions - for its dropdown options
+ * (HRRAFEBAV-190). No create, edit or delete surface - the sign-off flow
  * only ever reads what parents submitted. The host is
  * configuration (JOTFORM_API_HOST) and never appears in an error message; the key
  * travels in the `APIKEY` header, never in the URL, so it cannot reach a log line
@@ -36,6 +37,14 @@ export interface JotformSubmission {
   readonly status?: string;
   readonly created_at?: string;
   readonly answers?: Readonly<Record<string, JotformAnswer>>;
+}
+
+/** One form question, as `GET /form/{id}/questions` returns it. Only what is read. */
+export interface JotformQuestion {
+  readonly name: string;
+  readonly type: string;
+  /** A dropdown's options, "|"-separated, exactly as the form spells them. */
+  readonly options?: string;
 }
 
 export class JotformRequestError extends Error {
@@ -102,6 +111,22 @@ export class JotformClient {
     return content;
   }
 
+  /**
+   * A form's questions (HRRAFEBAV-190): read for the dropdowns' option lists, so a
+   * prefilled link names an option exactly as the form spells it. Read-only.
+   *
+   * `content` is keyed by question id; each question carries `name` (the unique
+   * name), `type` and, for a dropdown, `options` as one "|"-separated string.
+   */
+  async getQuestions(formId: string): Promise<JotformQuestion[]> {
+    const path = `/form/${encodeURIComponent(formId)}/questions`;
+    const content = await this.#get(path, new URLSearchParams());
+    if (typeof content !== 'object' || content === null) {
+      throw new JotformRequestError('Jotform questions: content is not an object', path, 200);
+    }
+    return Object.values(content as Record<string, unknown>).filter(isQuestion);
+  }
+
   // #private: unreachable from outside, so no caller can point it elsewhere.
   async #get(path: string, query: URLSearchParams): Promise<unknown> {
     let response: Response;
@@ -133,6 +158,15 @@ export class JotformClient {
     }
     return envelope.content;
   }
+}
+
+function isQuestion(value: unknown): value is JotformQuestion {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { name?: unknown }).name === 'string' &&
+    typeof (value as { type?: unknown }).type === 'string'
+  );
 }
 
 function isSubmission(value: unknown): value is JotformSubmission {

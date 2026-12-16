@@ -855,6 +855,32 @@ behaviour is recorded here.
   submission, 25 Nov 2026**: every field above as documented, the hidden `lessonId`
   returned as a plain text answer. Top-level keys: `id, form_id, ip, created_at,
 status, new, flag, notes, updated_at, answers`.
+- **The studio's form (HRRAFEBAV-190, measured 16 Dec 2026 from its public page and
+  prefilled links, nothing submitted)** uses real field types, not text boxes: Student
+  `control_fullname` (inputs `<name>[first]`, `<name>[last]`), Date `control_datetime`
+  (`[month]`, `[day]`, `[year]` behind a "lite mode" MM/DD/YYYY box), Teacher Name /
+  Course Code / FI `control_dropdown` (`<option>` text = value; no separate value), Lesson
+  Time `control_time` (`[timeInput]` masked `hh:MM`, `[ampm]` select, plus hidden
+  `[hourSelect]`/`[minuteSelect]` it fills itself). **Prefill:** every part name above
+  works as a query parameter, brackets raw or percent-encoded; the date parts fill the
+  lite-mode box (`01/05/2027`); `timeInput=3:30` is shown as `03:30`. **A dropdown
+  prefills only on an exact, case-sensitive option match** (`Self Pay` did not select
+  `SELF PAY`), and one with a default option keeps that default when the prefill misses.
+  **Answer shapes, measured on a real test submission through the API (16 Dec 2026)**,
+  once a key from the form's own account was configured (another account's key answers
+  `401 You're not authorized to use (/form-id)`):
+  - Full Name: `answer` `{first, last}`, `prettyFormat` "First Last".
+  - Date Picker: `answer` `{month: "12", day: "15", year: "2026", datetime: "2026-12-15
+    00:00:00"}`, `prettyFormat` `12/15/2026`.
+  - Dropdowns: `answer` is the option's text, e.g. `MUSIC PRODUCTION FOR EVERYONE - 30
+    MINUTES` — no separate value or id.
+  - Time: `answer` `{timeInput: "03:30", hourSelect: "03", minuteSelect: "30", ampm: "PM"}`,
+    `prettyFormat` `03:30 PM`. **Submitted even though the field is Read-only**, which renders
+    its inputs `disabled` on the page.
+  - The hidden, read-only `lessonId` arrives as plain text.
+  - `GET /form/{id}/questions` reports `readonly: "Yes"` per field, `required`, a dropdown's
+    `options` as one `|`-separated string, the date's `format` / `dateSeparator`, and
+    `defaultDate` / `defaultTime` `none`. The sync reads the dropdowns' `options` from here.
 - **A hidden field is printed on the submission PDF.** The test submission's PDF
   (Inbox → Download PDF, 25 Nov 2026) showed a "Lesson ID" row with the UUID between FI
   and Signature. "Hidden" applies to the form page only.

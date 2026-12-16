@@ -11,6 +11,7 @@ import {
   studioToday,
 } from '../src/sync/lesson-signoff-approval.js';
 import { missingSignoffSettings } from '../src/sync/lesson-signoff.js';
+import { withFormOptions } from '../src/sync/lesson-signoff-options.js';
 
 /**
  * The approval queue, and the immediate send (task 044, HRRAFEBAV-183).
@@ -143,9 +144,13 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
     }
 
     const db = new SupabaseClient(config.supabase);
+    // The studio form's dropdown options (HRRAFEBAV-190): the queue's links and
+    // the send name each teacher, course and FI as the form spells it. One
+    // Jotform read per request; a failed read leaves WL's text, as before.
+    const { signoff } = await withFormOptions(config);
 
     if (!sending) {
-      const lessons = await awaitingApproval(db, config.wl.kBusiness, config.signoff, QUEUE_LIMIT);
+      const lessons = await awaitingApproval(db, config.wl.kBusiness, signoff, QUEUE_LIMIT);
       // THE SECOND LIST IS ADDITIVE, and deliberately its own field rather than
       // more rows in `lessons`. A portal deployed before this service keeps
       // working and simply does not draw the section; one deployed after an
@@ -174,7 +179,7 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
     const result = await releaseApprovedLesson(
       db,
       smtp,
-      config.signoff,
+      signoff,
       id as string,
       new Date().toISOString(),
     );

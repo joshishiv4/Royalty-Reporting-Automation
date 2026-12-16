@@ -258,6 +258,7 @@ export function fieldsOf(row: ReminderRow): SignoffFields | null {
     teacherName: row.teacher_name,
     courseCode: row.course_code,
     fiTitle: row.fi_title,
+    lessonStartLocal: row.dtl_start_local,
     lessonId: row.id,
   };
 }
