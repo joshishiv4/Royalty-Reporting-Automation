@@ -1564,7 +1564,9 @@ once per lesson.
 
 **Jotform makes the PDF; we only move it.** Its public API has no PDF endpoint
 (WL-API-NOTES.md, Jotform section), but its Google Drive integration drops one PDF
-per submission into a single folder, named `<submission id>.pdf` — and it uses the
+per submission into a single folder — named `<submission id>.pdf` by the first test form,
+`<Name>-<MM-DD-YYYY>-<submission id>.pdf` by the studio's form (the id at the end is what
+the filer matches on) — and it uses the
 PDF template without the hidden Lesson ID row. Rejected alternatives: **building
 the PDF ourselves** (a second rendering of the studio's form to keep in step), and
 **Jotform's own folder settings** (checked in its Workflow builder with the user,
@@ -1584,9 +1586,12 @@ A run that dies in between leaves a moved, tagged file and an unfiled row — th
 run's lookup finds the tag and only records it. The obvious order, "write the row,
 then move", would record a file still sitting in the drop folder.
 
-**The file name adds the start time** — `First-Last-MM-DD-YYYY-HHMMAM.pdf` against the
-studio's `First-Last-MM-DD-YYYY.pdf` — because two lessons on one day produced three
-files with identical names in October 2026.
+**The file name is the studio's own, `First-Last-MM-DD-YYYY.pdf`** (HRRAFEBAV-191, 16 Dec
+2026). Until then the start time was appended (`-0530PM`), because two lessons on one day
+had produced three files with identical names in October 2026; the studio asked for it to
+go, so that can happen again. Nothing is overwritten — Drive keeps both, and each carries
+its own `lessonSignoffId` tag and row — but the two cannot be told apart by name. The
+`drive_file_name` column comment written by `0072` still describes the old pattern.
 
 ## Control plane
 

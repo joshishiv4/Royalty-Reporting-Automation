@@ -79,7 +79,7 @@ function lesson(over: Partial<Row> = {}): Row {
 
 const pdf = (submissionId = SUB): FakeFile => ({
   id: `pdf-${submissionId}`,
-  name: `${submissionId}.pdf`,
+  name: `Test-Student-10-30-2026-${submissionId}.pdf`,
   parents: [INBOX],
 });
 
@@ -162,7 +162,7 @@ describe('processWebhookSubmission', () => {
 
     expect(result).toEqual({
       kind: 'filing',
-      filing: { kind: 'filed', name: 'Test-Student-10-30-2026-0730PM.pdf' },
+      filing: { kind: 'filed', name: 'Test-Student-10-30-2026.pdf' },
     });
     expect(s.sleeps).toEqual([]);
     expect(signoffRow(s.f)).toMatchObject({ status: 'signed', jotform_submission_id: SUB });
