@@ -150,3 +150,52 @@ describe('rpc', () => {
     expect(await db.rpc<number>('enqueue_sync_items', { items: [] })).toBe(7);
   });
 });
+
+// The paged approvals queue (16 Dec 2026) needs the WHOLE queue's size beside
+// one page of it. PostgREST answers that only in a header, and only when asked.
+describe('SupabaseClient.count', () => {
+  const counted = (range: string | null, status = 200) =>
+    vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(
+        new Response('[]', { status, headers: range === null ? {} : { 'Content-Range': range } }),
+      );
+
+  it('asks for an exact count and reads the total from Content-Range', async () => {
+    const fetchMock = counted('0-0/221');
+    const client = new SupabaseClient(config, { fetch: fetchMock });
+
+    expect(await client.count('lesson_signoff', 'status=eq.pending')).toBe(221);
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(calledUrl(url)).toBe(`${config.url}/rest/v1/lesson_signoff?status=eq.pending&limit=1`);
+    expect((init?.headers as Record<string, string>)['Prefer']).toBe('count=exact');
+  });
+
+  it('reads an empty set as zero', async () => {
+    const client = new SupabaseClient(config, { fetch: counted('*/0') });
+    expect(await client.count('lesson_signoff', 'status=eq.pending')).toBe(0);
+  });
+
+  // A count that silently read 0 would tell an admin a backlog was empty.
+  it('throws rather than guess when there is no total', async () => {
+    const client = new SupabaseClient(config, { fetch: counted(null) });
+    await expect(client.count('lesson_signoff', 'status=eq.pending')).rejects.toBeInstanceOf(
+      SupabaseError,
+    );
+    const unknown = new SupabaseClient(config, { fetch: counted('0-0/*') });
+    await expect(unknown.count('lesson_signoff', 'status=eq.pending')).rejects.toBeInstanceOf(
+      SupabaseError,
+    );
+  });
+
+  it('surfaces a PostgREST error as itself', async () => {
+    const fetchMock = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(jsonResponse({ code: '57014', message: 'statement timeout' }, 500));
+    const client = new SupabaseClient(config, { fetch: fetchMock });
+    await expect(client.count('lesson_signoff', 'status=eq.pending')).rejects.toBeInstanceOf(
+      SupabaseError,
+    );
+  });
+});

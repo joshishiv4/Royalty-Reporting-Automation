@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import handler from '../api/signoff-approval.js';
+import handler, { readPaging } from '../api/signoff-approval.js';
 import type * as ConfigModule from '../src/config/index.js';
 import type { HttpRequest, HttpResponse } from '../src/http/types.js';
 import type * as ApprovalModule from '../src/sync/lesson-signoff-approval.js';
@@ -17,8 +17,9 @@ vi.mock('../src/config/index.js', async () => {
 // lesson-signoff-approval.test.ts. Here they are mocked so the ROUTE's own job -
 // the door, the id check, and which verdict becomes which status - is what gets
 // exercised, with no real Supabase or SMTP.
-const { awaitingMock, unmappedMock, releaseMock } = vi.hoisted(() => ({
+const { awaitingMock, summaryMock, unmappedMock, releaseMock } = vi.hoisted(() => ({
   awaitingMock: vi.fn(),
+  summaryMock: vi.fn(),
   unmappedMock: vi.fn(),
   releaseMock: vi.fn(),
 }));
@@ -33,6 +34,7 @@ vi.mock('../src/sync/lesson-signoff-approval.js', async () => {
   return {
     studioToday: actual.studioToday,
     awaitingApproval: awaitingMock,
+    awaitingApprovalSummary: summaryMock,
     awaitingMapping: unmappedMock,
     releaseApprovedLesson: releaseMock,
   };
@@ -256,6 +258,104 @@ describe('/api/signoff-approval - the queue', () => {
     expect(sent.body).toMatchObject({ ok: false, error: 'lesson sign-off is not configured' });
     expect((sent.body as { missing: string[] }).missing.length).toBeGreaterThan(0);
     expect(awaitingMock).not.toHaveBeenCalled();
+  });
+});
+
+// PAGED WHEN ASKED (16 Dec 2026): one page of the queue, with the whole queue's
+// total and oldest date. Without `page` the read is the one it always was,
+// because the portal deploys separately and an older one must keep working.
+describe('/api/signoff-approval - paging', () => {
+  const lesson = { id: ID, student_name: 'Test Student' };
+
+  it('without ?page: the first 200, no paging fields - what an older portal reads', async () => {
+    configured();
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    awaitingMock.mockResolvedValue([lesson]);
+    const { res, sent } = makeResponse();
+
+    await handler(request(), res);
+
+    expect(awaitingMock.mock.calls[0]?.slice(3)).toEqual([200]);
+    expect(summaryMock).not.toHaveBeenCalled();
+    expect(sent.body).not.toHaveProperty('total');
+    expect(sent.body).not.toHaveProperty('page');
+  });
+
+  it("?page=3: that page, its size, and the WHOLE queue's total and oldest date", async () => {
+    configured();
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    awaitingMock.mockResolvedValue([lesson]);
+    summaryMock.mockResolvedValue({ total: 221, oldestDateIso: '2026-11-24' });
+    const { res, sent } = makeResponse();
+
+    await handler(request({ query: { page: '3' } }), res);
+
+    // limit 25, offset (3 - 1) x 25
+    expect(awaitingMock.mock.calls[0]?.slice(3)).toEqual([25, 50]);
+    expect(sent.status).toBe(200);
+    expect(sent.body).toMatchObject({
+      count: 1,
+      total: 221,
+      page: 3,
+      page_size: 25,
+      oldest_lesson_date_iso: '2026-11-24',
+    });
+  });
+
+  it('reads ?page and ?limit from the URL when the platform has not parsed a query', async () => {
+    configured();
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    awaitingMock.mockResolvedValue([]);
+    summaryMock.mockResolvedValue({ total: 0, oldestDateIso: null });
+    const { res, sent } = makeResponse();
+
+    await handler(request({ url: '/api/signoff-approval?page=2&limit=10' }), res);
+
+    expect(awaitingMock.mock.calls[0]?.slice(3)).toEqual([10, 10]);
+    expect(sent.body).toMatchObject({
+      total: 0,
+      page: 2,
+      page_size: 10,
+      oldest_lesson_date_iso: null,
+    });
+  });
+
+  it('still returns the unmapped list beside a page', async () => {
+    configured();
+    vi.stubEnv('PORTAL_SERVICE_TOKEN', TOKEN);
+    awaitingMock.mockResolvedValue([lesson]);
+    summaryMock.mockResolvedValue({ total: 1, oldestDateIso: '2026-11-24' });
+    unmappedMock.mockResolvedValue([{ id: 'u1' }]);
+    const { res, sent } = makeResponse();
+
+    await handler(request({ query: { page: '1' } }), res);
+
+    expect(sent.body).toMatchObject({ unmapped_count: 1, unmapped: [{ id: 'u1' }] });
+  });
+});
+
+describe('readPaging - lenient, because a typo in a URL should show the queue', () => {
+  it('is null without a page: the old unpaged read', () => {
+    expect(readPaging(null, null)).toBeNull();
+    expect(readPaging(null, '10')).toBeNull();
+  });
+
+  it('defaults the size to 25', () => {
+    expect(readPaging('2', null)).toEqual({ page: 2, limit: 25 });
+  });
+
+  it('reads anything that is not a positive whole number as page 1', () => {
+    for (const bad of ['0', '-1', '2.5', 'abc', '', '1e3']) {
+      expect(readPaging(bad, null)?.page).toBe(1);
+    }
+  });
+
+  it('holds the size to 1..100 - more is the unbounded read again', () => {
+    expect(readPaging('1', '500')?.limit).toBe(100);
+    expect(readPaging('1', '100')?.limit).toBe(100);
+    expect(readPaging('1', '1')?.limit).toBe(1);
+    expect(readPaging('1', '0')?.limit).toBe(25);
+    expect(readPaging('1', 'x')?.limit).toBe(25);
   });
 });
 

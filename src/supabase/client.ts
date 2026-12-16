@@ -179,6 +179,28 @@ export class SupabaseClient {
   }
 
   /**
+   * How many rows match `filter` (a raw PostgREST filter, no select/limit).
+   *
+   * PostgREST counts only when asked (`Prefer: count=exact`) and answers in the
+   * Content-Range header - "0-0/221", or "*\/0" for none - not in the body. One
+   * row is fetched alongside, because a GET must return something; it is ignored.
+   * A missing or unreadable header is an error, never a zero: a count that
+   * silently read 0 would tell an admin a backlog was empty.
+   */
+  async count(table: string, filter: string): Promise<number> {
+    const response = await this.send(table, `${this.base(table)}?${filter}&limit=1`, {
+      method: 'GET',
+      headers: { Prefer: 'count=exact' },
+    });
+    await this.parse(table, response); // surfaces a typed error on non-2xx
+    const total = /\/(\d+)$/.exec(response.headers.get('content-range') ?? '')?.[1];
+    if (total === undefined) {
+      throw new SupabaseError(table, response.status, 'count: no total in Content-Range');
+    }
+    return Number(total);
+  }
+
+  /**
    * Selects EVERY matching row, paging until a short page comes back.
    *
    * WHY THIS EXISTS. PostgREST answers a query with no explicit limit by
