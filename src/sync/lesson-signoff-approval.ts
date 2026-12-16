@@ -326,6 +326,47 @@ async function resolveInBatches<T>(
   return out;
 }
 
+/** The queue's rows: pending, not yet approved, for this business. */
+function awaitingFilter(kBusiness: string): string {
+  return `k_business=eq.${kBusiness}&status=eq.pending&approved_at=is.null`;
+}
+
+/** What one page of the queue cannot say about the whole of it. */
+export interface QueueSummary {
+  /** Every lesson waiting, not only the page's - the figure the tile shows. */
+  readonly total: number;
+  /** The oldest waiting lesson's local date, `YYYY-MM-DD`, or null when none. */
+  readonly oldestDateIso: string | null;
+}
+
+/**
+ * The queue's true size and its oldest lesson, for a paged read.
+ *
+ * WHY IT IS ITS OWN READ. A page knows only its own rows: counting them told
+ * the portal "200 lessons" while 221 waited (the read's cap), and "oldest
+ * waiting" taken from page 3 is not the oldest. Both are asked of the whole
+ * set - a count and a one-row read in the queue's own order - and cost no
+ * parent lookups at all.
+ */
+export async function awaitingApprovalSummary(
+  db: SupabaseClient,
+  kBusiness: string,
+): Promise<QueueSummary> {
+  const filter = awaitingFilter(kBusiness);
+  const [total, oldest] = await Promise.all([
+    db.count('lesson_signoff', filter),
+    db.select<{ dtl_start_local: string }>(
+      'lesson_signoff',
+      `${filter}&select=dtl_start_local&order=dt_start_utc.asc,id.asc&limit=1`,
+    ),
+  ]);
+  const first = oldest[0]?.dtl_start_local;
+  return {
+    total,
+    oldestDateIso: first !== undefined && LOCAL_DATE.test(first) ? first.slice(0, 10) : null,
+  };
+}
+
 /**
  * Every lesson waiting for an admin: `status = 'pending' and approved_at is
  * null`, oldest first.
@@ -352,6 +393,7 @@ export async function awaitingApproval(
   kBusiness: string,
   signoff: SignoffConfig,
   limit = 200,
+  offset = 0,
 ): Promise<AwaitingLesson[]> {
   // `select`, NOT `selectAll`. selectAll pages until a short page comes back
   // and sets its own limit and offset to do it, so it REFUSES a query that
@@ -363,10 +405,17 @@ export async function awaitingApproval(
   // One request with a limit is also what this read actually wants: the queue
   // is a page an admin reads by hand, and far more than `limit` rows is a
   // backlog to be counted, not a list to be rendered.
+  //
+  // PAGED BY OFFSET (16 Dec 2026), the way /admin pages its roster: the portal
+  // asks for one page of the queue at a time, and only that page's students
+  // are resolved. `id` breaks ties in the order - lessons share a start time
+  // (every 5:30 PM slot), and an order with ties may hand the same row to two
+  // pages and none to another.
   const rows = await db.select<ApprovalRow>(
     'lesson_signoff',
-    `k_business=eq.${kBusiness}&status=eq.pending&approved_at=is.null` +
-      `&select=${RELEASE_COLUMNS},approved_at&order=dt_start_utc.asc&limit=${String(limit)}`,
+    `${awaitingFilter(kBusiness)}&select=${RELEASE_COLUMNS},approved_at` +
+      `&order=dt_start_utc.asc,id.asc&limit=${String(limit)}` +
+      (offset > 0 ? `&offset=${String(offset)}` : ''),
   );
 
   // Every distinct student behind these lessons, resolved before the rows are

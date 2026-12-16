@@ -6,6 +6,7 @@ import { MissingSecretsError, SecretsProviderError } from '../src/secrets/types.
 import { SupabaseClient } from '../src/supabase/client.js';
 import {
   awaitingApproval,
+  awaitingApprovalSummary,
   awaitingMapping,
   releaseApprovedLesson,
   studioToday,
@@ -18,6 +19,10 @@ import { withFormOptions } from '../src/sync/lesson-signoff-options.js';
  *
  *   GET  /api/signoff-approval          → the lessons awaiting an admin, and
  *                                         those held back for want of a parent
+ *   GET  /api/signoff-approval?page=N&limit=M
+ *                                       → one page of the first list (limit 25,
+ *                                         at most 100), plus total, page,
+ *                                         page_size and oldest_lesson_date_iso
  *   POST /api/signoff-approval?id=<id>  → send that one now
  *
  * THE GET ANSWERS WITH TWO LISTS, and only the first can be acted on. `lessons`
@@ -69,6 +74,42 @@ const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST']);
 
 /** A queue an admin reads by hand. Far more than this is a backlog, not a page. */
 const QUEUE_LIMIT = 200;
+
+/**
+ * PAGED, WHEN ASKED (16 Dec 2026). `?page=N` returns one page of the queue,
+ * the way /admin pages its roster, with the whole queue's `total` and oldest
+ * date beside it. Without `page` the read is the one it always was - the first
+ * QUEUE_LIMIT rows - because the portal deploys separately, and a portal that
+ * has not learned to ask for pages must keep getting the queue it understands.
+ */
+const PAGE_SIZE_DEFAULT = 25;
+/** The largest page a caller may ask for; more is the old unbounded read again. */
+const PAGE_SIZE_MAX = 100;
+
+interface Paging {
+  readonly page: number;
+  readonly limit: number;
+}
+
+/** A positive whole number, or null. "2", not "2.5", "-1", "0" or "abc". */
+function positiveInt(raw: string | null): number | null {
+  if (raw === null || !/^\d{1,6}$/.test(raw)) return null;
+  const n = Number(raw);
+  return n >= 1 ? n : null;
+}
+
+/**
+ * The page asked for, or null for the old unpaged read. Lenient on purpose: a
+ * page number that is not one reads as page 1, and a size is held to
+ * 1..PAGE_SIZE_MAX - a typo in a URL should show the queue, not an error.
+ */
+export function readPaging(page: string | null, limit: string | null): Paging | null {
+  if (page === null) return null;
+  return {
+    page: positiveInt(page) ?? 1,
+    limit: Math.min(positiveInt(limit) ?? PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX),
+  };
+}
 
 function isConfigError(error: unknown): boolean {
   return (
@@ -150,7 +191,22 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
     const { signoff } = await withFormOptions(config);
 
     if (!sending) {
-      const lessons = await awaitingApproval(db, config.wl.kBusiness, signoff, QUEUE_LIMIT);
+      const paging = readPaging(readParam(req, 'page'), readParam(req, 'limit'));
+      // The page and the whole queue's summary are independent reads, so they
+      // go together. The summary costs no parent lookups; the page resolves only
+      // its own students.
+      const [lessons, summary] = await Promise.all([
+        paging === null
+          ? awaitingApproval(db, config.wl.kBusiness, signoff, QUEUE_LIMIT)
+          : awaitingApproval(
+              db,
+              config.wl.kBusiness,
+              signoff,
+              paging.limit,
+              (paging.page - 1) * paging.limit,
+            ),
+        paging === null ? null : awaitingApprovalSummary(db, config.wl.kBusiness),
+      ]);
       // THE SECOND LIST IS ADDITIVE, and deliberately its own field rather than
       // more rows in `lessons`. A portal deployed before this service keeps
       // working and simply does not draw the section; one deployed after an
@@ -166,6 +222,16 @@ export default async function handler(req: HttpRequest, res: HttpResponse): Prom
         allow_test_recipient: config.signoff.allowTestRecipient,
         count: lessons.length,
         lessons,
+        // ONLY ON A PAGED READ, and absent otherwise rather than guessed: a total
+        // made up from the rows in hand is the very number that was wrong.
+        ...(paging === null || summary === null
+          ? {}
+          : {
+              total: summary.total,
+              page: paging.page,
+              page_size: paging.limit,
+              oldest_lesson_date_iso: summary.oldestDateIso,
+            }),
         // The date every age on the page is counted from, in the STUDIO's
         // timezone rather than this server's. See `studioToday`.
         as_of: studioToday(config.signoff.timeZone),

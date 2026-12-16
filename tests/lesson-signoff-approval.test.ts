@@ -5,6 +5,7 @@ import type { SupabaseClient } from '../src/supabase/client.js';
 import {
   approvedUnsent,
   awaitingApproval,
+  awaitingApprovalSummary,
   awaitingMapping,
   releaseApprovedLesson,
   studioToday,
@@ -137,13 +138,19 @@ function fakeDb(w: World) {
       const skipReason = eq(q, 'skip_reason');
       const approved = q.includes('approved_at=not.is.null');
       const unapproved = /(?:^|&)approved_at=is.null/.test(q);
-      return w.signoff.filter(
+      const matching = w.signoff.filter(
         (r) =>
           (status === undefined || r.status === status) &&
           (skipReason === undefined || r.skip_reason === skipReason) &&
           (!approved || r.approved_at !== null) &&
           (!unapproved || r.approved_at === null),
       );
+      // `offset` and `limit` honoured as PostgREST does, in that order, over
+      // the rows as the world lists them (the world is written in queue order).
+      // A fake that ignored them could not tell page 2 from page 1.
+      const offset = Number(/(?:^|&)offset=(\d+)/.exec(q)?.[1] ?? 0);
+      const limit = /(?:^|&)limit=(\d+)/.exec(q)?.[1];
+      return matching.slice(offset, limit === undefined ? undefined : offset + Number(limit));
     }
     if (table === 'attendance') {
       const k = eq(q, 'k_visit') ?? '';
@@ -158,6 +165,10 @@ function fakeDb(w: World) {
   };
   const db = {
     select: vi.fn((t: string, q: string) => Promise.resolve(read(t, q))),
+    // The size of the whole matching set, whatever page the reader is on.
+    count: vi.fn((t: string, q: string) =>
+      Promise.resolve(read(t, q.replace(/(?:^|&)(?:limit|offset)=\d+/g, '')).length),
+    ),
     selectAll: vi.fn((t: string, q: string) => {
       assertSelectAllQuery(t, q);
       return Promise.resolve(read(t, q));
@@ -748,6 +759,114 @@ describe('awaitingApproval - the queue', () => {
       expect(peak.rpc).toBeGreaterThan(1);
       expect(peak.rpc).toBeLessThanOrEqual(24);
     });
+  });
+});
+
+// PAGED (16 Dec 2026), the way /admin pages its roster: one page of the queue
+// per read, only that page's students resolved, and the whole queue's size and
+// oldest lesson asked of the database rather than of the page.
+describe('awaitingApproval - one page at a time', () => {
+  /** 60 waiting lessons, one student each, in queue order. */
+  const sixty = (): World =>
+    world({
+      signoff: Array.from({ length: 60 }, (_, i) =>
+        row({
+          id: `l${String(i).padStart(2, '0')}`,
+          k_visit: `v${String(i)}`,
+          uid: `stu-${String(i)}`,
+          approved_at: null,
+          dtl_start_local: `2026-11-${String(1 + Math.floor(i / 3)).padStart(2, '0')}T17:30:00`,
+        }),
+      ),
+      parents: {},
+    });
+
+  it('returns only the page asked for, in queue order', async () => {
+    const { db } = fakeDb(sixty());
+
+    const page2 = await awaitingApproval(db, K_BUSINESS, SIGNOFF, 25, 25);
+
+    expect(page2.map((l) => l.id)).toEqual(
+      Array.from({ length: 25 }, (_, i) => `l${String(25 + i).padStart(2, '0')}`),
+    );
+  });
+
+  it("resolves only the page's own students, not the whole queue's", async () => {
+    const { db, mappingLookups } = fakeDb(sixty());
+
+    await awaitingApproval(db, K_BUSINESS, SIGNOFF, 25, 50);
+
+    expect(mappingLookups.sort()).toEqual(
+      Array.from({ length: 10 }, (_, i) => `stu-${String(50 + i)}`).sort(),
+    );
+  });
+
+  // Lessons share start times - every 5:30 PM slot - and an order with ties can
+  // hand one row to two pages and none to another.
+  it('orders by start and then id, and sends no offset for the first page', async () => {
+    const { db, queries } = fakeDb(sixty());
+
+    await awaitingApproval(db, K_BUSINESS, SIGNOFF, 25, 0);
+    await awaitingApproval(db, K_BUSINESS, SIGNOFF, 25, 25);
+
+    const reads = queries.filter((q) => q.startsWith('lesson_signoff?'));
+    expect(reads.every((q) => q.includes('order=dt_start_utc.asc,id.asc'))).toBe(true);
+    expect(reads[0]).not.toContain('offset=');
+    expect(reads[1]).toContain('limit=25&offset=25');
+  });
+
+  it('a page past the end is empty, not an error', async () => {
+    const { db } = fakeDb(sixty());
+    expect(await awaitingApproval(db, K_BUSINESS, SIGNOFF, 25, 75)).toEqual([]);
+  });
+
+  it("the summary counts the WHOLE queue and names its oldest lesson's date", async () => {
+    const { db } = fakeDb(sixty());
+
+    expect(await awaitingApprovalSummary(db, K_BUSINESS)).toEqual({
+      total: 60,
+      oldestDateIso: '2026-11-01',
+    });
+  });
+
+  it('the summary counts only lessons still waiting - not approved, not sent', async () => {
+    const w = sixty();
+    const { db } = fakeDb({
+      ...w,
+      signoff: [
+        ...w.signoff,
+        row({ id: 'approved', approved_at: '2026-12-03T13:55:00+00:00' }),
+        row({ id: 'sent', status: 'sent', approved_at: null }),
+      ],
+    });
+
+    expect((await awaitingApprovalSummary(db, K_BUSINESS)).total).toBe(60);
+  });
+
+  it('an empty queue: total 0 and no oldest date', async () => {
+    const { db } = fakeDb(world({ signoff: [] }));
+    expect(await awaitingApprovalSummary(db, K_BUSINESS)).toEqual({
+      total: 0,
+      oldestDateIso: null,
+    });
+  });
+
+  it('a malformed oldest stamp is reported as no date, never a wrong one', async () => {
+    const { db } = fakeDb(
+      world({ signoff: [row({ approved_at: null, dtl_start_local: 'not a date' })] }),
+    );
+    expect((await awaitingApprovalSummary(db, K_BUSINESS)).oldestDateIso).toBeNull();
+  });
+
+  it('the summary asks for one row in queue order, and no parent at all', async () => {
+    const { db, queries, mappingLookups } = fakeDb(sixty());
+
+    await awaitingApprovalSummary(db, K_BUSINESS);
+
+    const read = queries.find((q) => q.includes('select=dtl_start_local'));
+    expect(read).toContain('order=dt_start_utc.asc,id.asc&limit=1');
+    expect(read).toContain(`k_business=eq.${K_BUSINESS}`);
+    expect(mappingLookups).toEqual([]);
   });
 });
 
