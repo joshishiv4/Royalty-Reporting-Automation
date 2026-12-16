@@ -264,85 +264,7 @@ export interface AwaitingLesson {
 }
 
 /**
- * Every lesson waiting for an admin: `status = 'pending' and approved_at is
- * null`, oldest first.
- *
- * THE MIRROR OF `approvedUnsent`, and the two conditions are opposites on
- * purpose - a lesson is in exactly one of the two sets, so nothing can be both
- * waiting to be approved and waiting to be sent.
- *
- * The parent is resolved per row rather than joined, because the mapping lives
- * in the portal's `app` schema and this client addresses `public` only - the
- * same constraint that shaped task 042's reads. One extra call per row, on a
- * list an admin reads by hand; if that ever matters, the answer is a view in
- * `public`, not a copy of the mapping here.
- */
-export async function awaitingApproval(
-  db: SupabaseClient,
-  kBusiness: string,
-  signoff: SignoffConfig,
-  limit = 200,
-): Promise<AwaitingLesson[]> {
-  // `select`, NOT `selectAll`. selectAll pages until a short page comes back
-  // and sets its own limit and offset to do it, so it REFUSES a query that
-  // carries a limit of its own - a bounded queue is the one thing it cannot
-  // express. Calling it with `limit=` threw a SupabaseError before a single
-  // request left the process, which the route turned into a 500 and the portal
-  // showed as "the royalty service refused this portal's request".
-  //
-  // One request with a limit is also what this read actually wants: the queue
-  // is a page an admin reads by hand, and far more than `limit` rows is a
-  // backlog to be counted, not a list to be rendered.
-  const rows = await db.select<ApprovalRow>(
-    'lesson_signoff',
-    `k_business=eq.${kBusiness}&status=eq.pending&approved_at=is.null` +
-      `&select=${RELEASE_COLUMNS},approved_at&order=dt_start_utc.asc&limit=${String(limit)}`,
-  );
-
-  const out: AwaitingLesson[] = [];
-  for (const row of rows) {
-    const mapping = row.uid === null ? null : await parentMapping(db, row.uid);
-    const recipient = chooseRecipient(mapping);
-    const fields = fieldsOf(row);
-    out.push({
-      id: row.id,
-      k_visit: row.k_visit,
-      lesson_date: formatLessonDate(row.dtl_start_local),
-      // A slice, not a Date: reading the local stamp as UTC moves an evening
-      // lesson to the following day, which would age it wrongly by one.
-      lesson_date_iso: LOCAL_DATE.test(row.dtl_start_local)
-        ? row.dtl_start_local.slice(0, 10)
-        : null,
-      lesson_time: formatLessonTime(row.dtl_start_local),
-      student_name: row.student_name,
-      teacher_name: row.teacher_name,
-      course_code: row.course_code,
-      fi_title: row.fi_title,
-      parent_name:
-        mapping?.parent_uid === null || mapping?.parent_uid === undefined
-          ? null
-          : await personName(db, `uid=eq.${mapping.parent_uid}`),
-      // The address the send would use, not the one stored on the mapping: they
-      // differ when the parent has a person row, and the admin must be shown
-      // what will actually be emailed.
-      parent_email: 'email' in recipient ? recipient.email : null,
-      relationship_type: mapping?.relationship_type ?? null,
-      // Null rather than a broken link when a snapshotted field is missing, or
-      // when the form has no option for one of its dropdowns (the send would
-      // refuse it as missing-detail). The row still appears, because a lesson
-      // the admin cannot release is still something they need to see.
-      url:
-        fields === null || unmatchedDropdowns(dropdownValues(fields), signoff).length > 0
-          ? null
-          : buildPrefillUrl(signoff, fields),
-      approved_at: row.approved_at,
-    });
-  }
-  return out;
-}
-
-/**
- * How many student lookups run at once in `awaitingMapping`.
+ * How many student lookups run at once in the two queue readers.
  *
  * NOT ONE, and not all of them. Serially, 64 students took **18-20 seconds**
  * and blew the portal's timeout, so the approvals page said "the royalty
@@ -371,6 +293,146 @@ export async function awaitingApproval(
  * function in `public` is the answer if this ever gets slow again.
  */
 const MAPPING_LOOKUPS_AT_ONCE = 24;
+
+/**
+ * Resolve one answer per key, in waves of `MAPPING_LOOKUPS_AT_ONCE`.
+ *
+ * SHARED BY BOTH READERS SINCE 16 DEC 2026, and the reason is a bug: the
+ * batching was written for `awaitingMapping` on 10 Dec and the queue's own loop
+ * was left awaiting one lookup per LESSON. It did not show while the queue was
+ * short. With 200 lessons waiting behind the approval gate it took **23.3
+ * seconds** measured against production - past the portal's 20-second abort, so
+ * every load of the approvals page logged `unreachable` and the studio saw a
+ * red banner instead of its queue. One loop in two places is how one of them
+ * gets fixed.
+ *
+ * KEYED, so the caller indexes by uid rather than by position: the rows are
+ * lessons and the keys are the distinct students behind them, and nothing
+ * should have to hold those two lists in step.
+ */
+async function resolveInBatches<T>(
+  keys: readonly string[],
+  resolve: (key: string) => Promise<T>,
+): Promise<Map<string, T>> {
+  const out = new Map<string, T>();
+  for (let i = 0; i < keys.length; i += MAPPING_LOOKUPS_AT_ONCE) {
+    const batch = keys.slice(i, i + MAPPING_LOOKUPS_AT_ONCE);
+    // Paired with its key inside the wave rather than zipped by index
+    // afterwards: Promise.all preserves order, but a reader should not have to
+    // know that to believe the map.
+    const answers = await Promise.all(batch.map(async (key) => [key, await resolve(key)] as const));
+    for (const [key, value] of answers) out.set(key, value);
+  }
+  return out;
+}
+
+/**
+ * Every lesson waiting for an admin: `status = 'pending' and approved_at is
+ * null`, oldest first.
+ *
+ * THE MIRROR OF `approvedUnsent`, and the two conditions are opposites on
+ * purpose - a lesson is in exactly one of the two sets, so nothing can be both
+ * waiting to be approved and waiting to be sent.
+ *
+ * The parent is resolved per STUDENT rather than joined, because the mapping
+ * lives in the portal's `app` schema and this client addresses `public` only -
+ * the same constraint that shaped task 042's reads. If that ever stops being
+ * enough, the answer is a view in `public`, not a copy of the mapping here.
+ *
+ * PER STUDENT, NOT PER LESSON, AND IN WAVES. Until 16 Dec 2026 this awaited one
+ * mapping lookup per row and then one name lookup per row inside the same loop:
+ * 200 lessons meant up to 400 round trips, one after another, measured at
+ * **23.3 seconds** against production while the portal gives up at 20. The 200
+ * lessons waiting that day belonged to **75 students**, so the lesson count was
+ * never the right unit - a student's mapping is one answer however many lessons
+ * they are holding.
+ */
+export async function awaitingApproval(
+  db: SupabaseClient,
+  kBusiness: string,
+  signoff: SignoffConfig,
+  limit = 200,
+): Promise<AwaitingLesson[]> {
+  // `select`, NOT `selectAll`. selectAll pages until a short page comes back
+  // and sets its own limit and offset to do it, so it REFUSES a query that
+  // carries a limit of its own - a bounded queue is the one thing it cannot
+  // express. Calling it with `limit=` threw a SupabaseError before a single
+  // request left the process, which the route turned into a 500 and the portal
+  // showed as "the royalty service refused this portal's request".
+  //
+  // One request with a limit is also what this read actually wants: the queue
+  // is a page an admin reads by hand, and far more than `limit` rows is a
+  // backlog to be counted, not a list to be rendered.
+  const rows = await db.select<ApprovalRow>(
+    'lesson_signoff',
+    `k_business=eq.${kBusiness}&status=eq.pending&approved_at=is.null` +
+      `&select=${RELEASE_COLUMNS},approved_at&order=dt_start_utc.asc&limit=${String(limit)}`,
+  );
+
+  // Every distinct student behind these lessons, resolved before the rows are
+  // built rather than during. `filter` before `Set` so a queue of rows with no
+  // uid asks for nothing at all.
+  const mappings = await resolveInBatches(
+    [...new Set(rows.map((r) => r.uid).filter((u): u is string => u !== null))],
+    (uid) => parentMapping(db, uid),
+  );
+
+  // THE NAME IS A SECOND ROUND TRIP, and it used to sit inside the row loop,
+  // awaited in the middle of an object literal where it did not look like one.
+  // Keyed by the PARENT's uid, which several students can share - a guardian
+  // mapped to three children is one lookup, not three.
+  const parentNames = await resolveInBatches(
+    [
+      ...new Set(
+        [...mappings.values()]
+          .map((m) => m?.parent_uid ?? null)
+          .filter((u): u is string => u !== null),
+      ),
+    ],
+    (uid) => personName(db, `uid=eq.${uid}`),
+  );
+
+  const out: AwaitingLesson[] = [];
+  for (const row of rows) {
+    const mapping = row.uid === null ? null : (mappings.get(row.uid) ?? null);
+    const recipient = chooseRecipient(mapping);
+    const fields = fieldsOf(row);
+    out.push({
+      id: row.id,
+      k_visit: row.k_visit,
+      lesson_date: formatLessonDate(row.dtl_start_local),
+      // A slice, not a Date: reading the local stamp as UTC moves an evening
+      // lesson to the following day, which would age it wrongly by one.
+      lesson_date_iso: LOCAL_DATE.test(row.dtl_start_local)
+        ? row.dtl_start_local.slice(0, 10)
+        : null,
+      lesson_time: formatLessonTime(row.dtl_start_local),
+      student_name: row.student_name,
+      teacher_name: row.teacher_name,
+      course_code: row.course_code,
+      fi_title: row.fi_title,
+      parent_name:
+        mapping?.parent_uid === null || mapping?.parent_uid === undefined
+          ? null
+          : (parentNames.get(mapping.parent_uid) ?? null),
+      // The address the send would use, not the one stored on the mapping: they
+      // differ when the parent has a person row, and the admin must be shown
+      // what will actually be emailed.
+      parent_email: 'email' in recipient ? recipient.email : null,
+      relationship_type: mapping?.relationship_type ?? null,
+      // Null rather than a broken link when a snapshotted field is missing, or
+      // when the form has no option for one of its dropdowns (the send would
+      // refuse it as missing-detail). The row still appears, because a lesson
+      // the admin cannot release is still something they need to see.
+      url:
+        fields === null || unmatchedDropdowns(dropdownValues(fields), signoff).length > 0
+          ? null
+          : buildPrefillUrl(signoff, fields),
+      approved_at: row.approved_at,
+    });
+  }
+  return out;
+}
 
 /**
  * One lesson that cannot be sent because nobody is mapped to sign for it.
@@ -467,15 +529,10 @@ export async function awaitingMapping(
   // firing 200 simultaneous requests at PostgREST to render one page trades a
   // slow read for an unkind one.
   const students = [...new Set(rows.map((r) => r.uid).filter((u): u is string => u !== null))];
-  const signable = new Map<string, boolean>();
-
-  for (let i = 0; i < students.length; i += MAPPING_LOOKUPS_AT_ONCE) {
-    const batch = students.slice(i, i + MAPPING_LOOKUPS_AT_ONCE);
-    const answers = await Promise.all(
-      batch.map(async (uid) => !('skip' in chooseRecipient(await parentMapping(db, uid)))),
-    );
-    batch.forEach((uid, n) => signable.set(uid, answers[n] === true));
-  }
+  const signable = await resolveInBatches(
+    students,
+    async (uid) => !('skip' in chooseRecipient(await parentMapping(db, uid))),
+  );
 
   const lessons: UnmappedLesson[] = [];
 
