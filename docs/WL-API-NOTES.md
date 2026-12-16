@@ -904,6 +904,16 @@ status, new, flag, notes, updated_at, answers`.
   folder picker, no field values), an optional subfolder per submission, and a PDF
   document picker; there is no file-name setting, and Jotform's answers say the PDF takes
   the subfolder's name. It cannot build a month/FI tree, and it uploads every submission.
+- **The studio's form names its PDFs differently** (16 Dec 2026, form 263491914580463):
+  `<First>-<Last>-<MM-DD-YYYY>.pdf`, seen on four PDFs in its drop folder — no submission
+  id, so none could be filed. The studio is changing the name to
+  `<First>-<Last>-<MM-DD-YYYY>-<submission id>.pdf`; that shape is **not yet seen** on a
+  real upload. The filer accepts it and the old `<submission id>.pdf` (HRRAFEBAV-191).
+- **Drive's `name contains` matches whole hyphen-separated words, and their prefixes**
+  (measured 16 Dec 2026 on that folder): `2026`, `17-2026` and `12-17-2026` each found
+  `<Name>-12-17-2026.pdf`. So a search for the submission id finds it at the end of such a
+  name; the filer then checks the name exactly, since a longer number starting with the
+  id is found too.
 - **`created_at` carries no offset, and it is US Eastern** — not the account's
   timezone. Measured 25 Nov 2026: a form submitted about 15:28 India time came back
   `2026-11-25 04:58:46` (EST, UTC-5) on an account set to Asia/Kolkata. Stored

@@ -197,7 +197,7 @@ for a lesson that is already signed.
 
 `lesson_signoff_file` moves each **signed** lesson's PDF out of the folder Jotform's Google
 Drive integration drops it in, into `<MONTH> / <MONTH> - UNMERGED / <FI> - <MONTH>`, renamed
-`First-Last-MM-DD-YYYY-HHMMAM.pdf`. It is `skipped` until phase 1's settings **and** all seven
+`First-Last-MM-DD-YYYY.pdf` (two lessons on one day share that name; both are kept). It is `skipped` until phase 1's settings **and** all seven
 below are set.
 
 | Variable                       | Kind       | Rotatable | Owner / source                                                                                          |
@@ -212,7 +212,10 @@ below are set.
 
 **Jotform side, once per form:** Settings → Integrations → Google Drive → "Send submission
 PDFs", to the inbox folder, **no subfolder per submission**, using the PDF document without
-the Lesson ID row (above). Each PDF arrives as `<submission id>.pdf`. Phase 3 never touches a
+the Lesson ID row (above). **The PDF's name must end with the Submission ID**:
+`<Name>-<MM-DD-YYYY>-<submission id>.pdf` (the studio's form) or `<submission id>.pdf`. A PDF
+named without it — `<Name>-<MM-DD-YYYY>.pdf`, as the studio's form first sent them — is never
+filed: the lesson waits, and after 24 hours the admin is emailed. Phase 3 never touches a
 PDF whose submission did not sign a lesson — tests, edited links and duplicates stay in the
 inbox, and the month-end list names them.
 

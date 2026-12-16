@@ -36,11 +36,19 @@ export function fakeDrive(initial: FakeFile[]) {
           ),
         );
       }
-      const [inbox, name, , tagValue] = strings;
+      // The drop-folder-or-tag lookup: "name contains '<submission id>'". Drive
+      // matches whole hyphen-separated words and their prefixes; a substring
+      // match is looser than that, so it can only hand the filer MORE candidates -
+      // which is what the filer's own exact check (isInboxPdfFor) is tested against.
+      // "name = '…'" is honoured as an exact match, so a filer that searched by
+      // exact name would miss the studio form's PDFs here as it would on Drive.
+      const [inbox, needle, , tagValue] = strings;
+      const exact = /\bname = '/.test(query);
+      const nameMatches = (n: string): boolean => (exact ? n === needle : n.includes(needle ?? ''));
       return Promise.resolve(
         files.filter(
           (f) =>
-            (f.parents.includes(inbox ?? '') && f.name === name) ||
+            (f.parents.includes(inbox ?? '') && nameMatches(f.name)) ||
             f.appProperties?.[LESSON_TAG] === tagValue,
         ),
       );
