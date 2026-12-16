@@ -31,6 +31,9 @@
     },
     "api/wellnessliving-webhook.ts": {
       "maxDuration": 60
+    },
+    "api/signoff-approval.ts": {
+      "maxDuration": 60
     }
   },
   "headers": [

@@ -94,10 +94,20 @@ interface World {
   /** `id_visit` '3' is attended; anything else, or absent, is not. */
   readonly attendance: Readonly<Record<string, string | null>>;
   readonly parents: Readonly<Record<string, ParentMapping>>;
+  /** `public.person` by uid, so the queue's parent name has somewhere to come from. */
+  readonly people: Readonly<
+    Record<string, { first_name: string | null; last_name: string | null }>
+  >;
 }
 
 function world(over: Partial<World> = {}): World {
-  return { signoff: [row()], attendance: { v1: '3' }, parents: { stu: MAPPED }, ...over };
+  return {
+    signoff: [row()],
+    attendance: { v1: '3' },
+    parents: { stu: MAPPED },
+    people: { par: { first_name: 'Ryan', last_name: 'Deegan' } },
+    ...over,
+  };
 }
 
 const eq = (q: string, col: string): string | undefined =>
@@ -106,6 +116,9 @@ const eq = (q: string, col: string): string | undefined =>
 function fakeDb(w: World) {
   const updates: Array<{ patch: Record<string, unknown>; query: string }> = [];
   const queries: string[] = [];
+  const mappingLookups: string[] = [];
+  let live = 0;
+  const peak = { rpc: 0 };
   const read = (table: string, q: string): unknown[] => {
     queries.push(`${table}?${q}`);
     if (table === 'lesson_signoff') {
@@ -137,6 +150,10 @@ function fakeDb(w: World) {
       const id = w.attendance[k];
       return id === undefined ? [] : [{ id_visit: id }];
     }
+    if (table === 'person') {
+      const p = w.people[eq(q, 'uid') ?? ''];
+      return p === undefined ? [] : [p];
+    }
     return [];
   };
   const db = {
@@ -145,17 +162,25 @@ function fakeDb(w: World) {
       assertSelectAllQuery(t, q);
       return Promise.resolve(read(t, q));
     }),
-    rpc: vi.fn((fn: string, args: Record<string, unknown>) =>
-      Promise.resolve(
-        fn === 'signoff_parent_recipient' ? (w.parents[String(args['p_uid'])] ?? null) : null,
-      ),
-    ),
+    // ASYNC, AND IT COUNTS WHAT IS IN FLIGHT. A fake that resolved immediately
+    // could not tell a bounded wave of lookups from an unbounded one: every
+    // call would be finished before the next began, and `peak` would read 1
+    // however many were fired at once. One microtask is enough, because
+    // Promise.all starts every call in its wave synchronously.
+    rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
+      if (fn === 'signoff_parent_recipient') mappingLookups.push(String(args['p_uid']));
+      live += 1;
+      peak.rpc = Math.max(peak.rpc, live);
+      await Promise.resolve();
+      live -= 1;
+      return fn === 'signoff_parent_recipient' ? (w.parents[String(args['p_uid'])] ?? null) : null;
+    }),
     update: vi.fn((_t: string, patch: Record<string, unknown>, query: string) => {
       updates.push({ patch, query });
       return Promise.resolve([patch]);
     }),
   };
-  return { db: db as unknown as SupabaseClient, updates, queries };
+  return { db: db as unknown as SupabaseClient, updates, queries, peak, mappingLookups };
 }
 
 function fakeSmtp(ok = true) {
@@ -621,6 +646,108 @@ describe('awaitingApproval - the queue', () => {
     const { db } = fakeDb(world());
 
     expect(await awaitingApproval(db, K_BUSINESS, SIGNOFF)).toEqual([]);
+  });
+
+  // ===========================================================================
+  // THE 23-SECOND READ (16 Dec 2026).
+  //
+  // This loop awaited one mapping lookup AND one name lookup per LESSON, one
+  // after another. Measured against production: 200 lessons waiting, 75
+  // students behind them, 23.3 seconds - past the portal's 20-second abort, so
+  // every load of the approvals page logged `unreachable` and the studio saw a
+  // red banner instead of its queue. The batching that fixed `awaitingMapping`
+  // on 10 Dec had never been applied here.
+  // ===========================================================================
+  describe('the lookups behind the queue', () => {
+    const lessons = (n: number, uidOf: (i: number) => string): SignoffRow[] =>
+      Array.from({ length: n }, (_, i) =>
+        row({
+          id: `lesson-${String(i)}`,
+          k_visit: `v${String(i)}`,
+          uid: uidOf(i),
+          approved_at: null,
+        }),
+      );
+
+    const mappingFor = (uid: string, parentUid: string | null): ParentMapping => ({
+      ...MAPPED,
+      uid,
+      parent_uid: parentUid,
+    });
+
+    it('asks once per student, however many lessons that student is holding', async () => {
+      // Five lessons, two students: the answer for a student is one answer.
+      const parents = { a: mappingFor('a', 'par'), b: mappingFor('b', 'par') };
+      const { db, mappingLookups } = fakeDb(
+        world({ signoff: lessons(5, (i) => (i < 3 ? 'a' : 'b')), parents }),
+      );
+
+      const queue = await awaitingApproval(db, K_BUSINESS, SIGNOFF);
+
+      expect(queue).toHaveLength(5);
+      expect(mappingLookups).toEqual(['a', 'b']);
+    });
+
+    it('asks once per parent, however many students share them', async () => {
+      // A guardian mapped to three children is one name, not three.
+      const parents = {
+        a: mappingFor('a', 'par'),
+        b: mappingFor('b', 'par'),
+        c: mappingFor('c', 'par'),
+      };
+      const { db, queries } = fakeDb(
+        world({ signoff: lessons(3, (i) => ['a', 'b', 'c'][i] as string), parents }),
+      );
+
+      const queue = await awaitingApproval(db, K_BUSINESS, SIGNOFF);
+
+      expect(queries.filter((q) => q.startsWith('person?'))).toHaveLength(1);
+      // And the name still reaches every row that earned it.
+      expect(queue.map((l) => l.parent_name)).toEqual([
+        'Ryan Deegan',
+        'Ryan Deegan',
+        'Ryan Deegan',
+      ]);
+    });
+
+    it('asks for no name at all when the mapping is a typed address', async () => {
+      // 0075's fallback: parent_uid null, so there is no person row to read and
+      // nothing to ask `public.person` about.
+      const { db, queries } = fakeDb(
+        world({ signoff: lessons(2, () => 'a'), parents: { a: mappingFor('a', null) } }),
+      );
+
+      const queue = await awaitingApproval(db, K_BUSINESS, SIGNOFF);
+
+      expect(queries.filter((q) => q.startsWith('person?'))).toHaveLength(0);
+      expect(queue[0]?.parent_name).toBeNull();
+    });
+
+    it('asks for nothing when no lesson carries a student', async () => {
+      const { db, mappingLookups } = fakeDb(
+        world({ signoff: lessons(3, () => null as unknown as string) }),
+      );
+
+      const queue = await awaitingApproval(db, K_BUSINESS, SIGNOFF);
+
+      expect(queue).toHaveLength(3);
+      expect(mappingLookups).toEqual([]);
+    });
+
+    // THE WAVE, not the total. Thirty students must not become thirty
+    // simultaneous requests to render one page - the bound is the whole reason
+    // this is batched rather than fired at once.
+    it('never has more than 24 lookups in flight at a time', async () => {
+      const parents = Object.fromEntries(
+        Array.from({ length: 30 }, (_, i) => [`s${String(i)}`, mappingFor(`s${String(i)}`, null)]),
+      );
+      const { db, peak } = fakeDb(world({ signoff: lessons(30, (i) => `s${String(i)}`), parents }));
+
+      await awaitingApproval(db, K_BUSINESS, SIGNOFF);
+
+      expect(peak.rpc).toBeGreaterThan(1);
+      expect(peak.rpc).toBeLessThanOrEqual(24);
+    });
   });
 });
 
