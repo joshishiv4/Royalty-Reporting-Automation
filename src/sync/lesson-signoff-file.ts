@@ -13,12 +13,19 @@ import { formatLessonDate, formatLessonTime, missingSignoffSettings } from './le
  * Lesson sign-off, phase 3: file each signed lesson's PDF where the studio keeps it.
  *
  *   <root> / NOVEMBER 2026 / NOVEMBER 2026 - UNMERGED / ISS - NOVEMBER 2026 /
- *            Test-Student-11-24-2026-0530PM.pdf
+ *            Test-Student-11-24-2026.pdf
  *
  * JOTFORM MAKES THE PDF, THIS ONLY FILES IT. Jotform's Google Drive integration
- * drops one PDF per submission into a single flat folder (GOOGLE_DRIVE_INBOX_FOLDER_ID),
- * named "<submission id>.pdf". Jotform cannot build the folder tree itself and files
- * every submission, tests included (checked with the user, 25 Nov 2026 - see 0072).
+ * drops one PDF per submission into a single flat folder (GOOGLE_DRIVE_INBOX_FOLDER_ID).
+ * Jotform cannot build the folder tree itself and files every submission, tests
+ * included (checked with the user, 25 Nov 2026 - see 0072).
+ *
+ * THE DROP-FOLDER NAME ENDS IN THE SUBMISSION ID. The studio's form names its PDFs
+ * "<Name>-<MM-DD-YYYY>-<submission id>.pdf" (HRRAFEBAV-191, 16 Dec 2026); the
+ * developer's test form named them "<submission id>.pdf". Both are recognised
+ * (`isInboxPdfFor`). The id is the only part trusted: it is what ties a PDF to the
+ * submission that signed the lesson, where the name and date in front of it are
+ * whatever Jotform printed.
  *
  * ONLY WHAT PHASE 2 SIGNED. A lesson is filed once lesson_signoff.status is
  * 'signed', which phase 2 sets only when the submission's visible fields match
@@ -121,9 +128,15 @@ export function folderPath(row: {
 }
 
 /**
- * "Test-Student-11-24-2026-0530PM.pdf". The studio's own pattern is
- * First-Last-MM-DD-YYYY.pdf; the start time is added because two lessons on one
- * day produced identical names (three files called the same thing, seen Oct 2026).
+ * "Test-Student-11-24-2026.pdf" - the studio's own pattern, First-Last-MM-DD-YYYY.pdf.
+ *
+ * NO START TIME, AT THE STUDIO'S REQUEST (HRRAFEBAV-191, 16 Dec 2026). Until then
+ * the time was appended ("-0530PM") because two lessons on one day had produced
+ * identical names (three files called the same thing, seen Oct 2026). That can now
+ * happen again: a student with two lessons on one day, same FI, gets two files of
+ * the same name in one folder. Drive allows it and nothing is overwritten - each
+ * file is still its own lesson's PDF, tagged with its lesson id (LESSON_TAG) - but
+ * a person browsing the folder cannot tell them apart by name.
  */
 export function filedPdfName(row: {
   readonly dtl_start_local: string;
@@ -132,17 +145,21 @@ export function filedPdfName(row: {
   const p = local(row.dtl_start_local);
   const student = (row.student_name ?? '').trim().replace(/[/\\]/g, '').replace(/\s+/g, '-');
   if (p === null || student === '') return null;
-  const hour12 = p.hour % 12 === 0 ? 12 : p.hour % 12;
-  const ampm = p.hour < 12 ? 'AM' : 'PM';
-  return (
-    `${student}-${pad(p.month)}-${pad(p.day)}-${String(p.year)}` +
-    `-${pad(hour12)}${pad(p.minute)}${ampm}.pdf`
-  );
+  return `${student}-${pad(p.month)}-${pad(p.day)}-${String(p.year)}.pdf`;
 }
 
-/** The name Jotform's Drive integration gives a submission's PDF. */
-export function inboxPdfName(submissionId: string): string {
-  return `${submissionId}.pdf`;
+/**
+ * Whether a drop-folder file is THIS submission's PDF: "<submission id>.pdf" (the
+ * test form) or "<anything>-<submission id>.pdf" (the studio's form,
+ * "<Name>-<MM-DD-YYYY>-<submission id>.pdf").
+ *
+ * Exact on the id. The hyphen in front matters: Jotform ids are long numbers of
+ * one width today, but "…-16732…" must never pass for "6732…", and a name that
+ * merely CONTAINS the id (the id followed by more digits, or by " (1)") is not it.
+ */
+export function isInboxPdfFor(name: string, submissionId: string): boolean {
+  if (submissionId === '') return false;
+  return name === `${submissionId}.pdf` || name.endsWith(`-${submissionId}.pdf`);
 }
 
 type Drive = Pick<DriveClient, 'listFiles' | 'createFolder' | 'moveFile'>;
@@ -256,8 +273,12 @@ export async function processFiling(
   if (name === null || path === null) return { kind: 'missing-detail' };
 
   const submissionId = row.jotform_submission_id;
+  // `name contains` because the id is at the END of the studio form's names. Drive
+  // matches it as a whole hyphen-separated word ("12-17-2026" and "2026" both find
+  // "<Name>-12-17-2026.pdf", measured 16 Dec 2026), and also finds longer words
+  // that start with it - so the match is made exact below, by isInboxPdfFor.
   const files = await drive.listFiles(
-    `trashed = false and ((${q(inbox)} in parents and name = ${q(inboxPdfName(submissionId))})` +
+    `trashed = false and ((${q(inbox)} in parents and name contains ${q(submissionId)})` +
       ` or appProperties has { key=${q(LESSON_TAG)} and value=${q(row.id)} })`,
   );
 
@@ -270,7 +291,7 @@ export async function processFiling(
 
   // Newest, if Jotform uploaded twice (an edited submission): it is the latest
   // version. Any older copy stays in the drop folder.
-  const inInbox = files.filter((f) => f.name === inboxPdfName(submissionId));
+  const inInbox = files.filter((f) => isInboxPdfFor(f.name, submissionId));
   const pdf = inInbox[inInbox.length - 1];
   if (pdf === undefined) return { kind: 'waiting-for-pdf' };
 
@@ -322,9 +343,10 @@ export function missingPdfEmail(rows: readonly MissingRow[]): { subject: string;
     `${String(rows.length)} signed lesson(s) have no PDF in the Google Drive drop folder ` +
       '24 hours after signing.',
     '',
-    "Check that the Jotform form's Google Drive integration is still on and still sends",
-    'to the drop folder. These lessons are filed automatically as soon as their PDF',
-    'arrives; nothing else needs doing once the integration works.',
+    "Check that the Jotform form's Google Drive integration is still on, still sends",
+    "to the drop folder, and still ends each PDF's name with the Submission ID",
+    '(e.g. Name-12-15-2026-<submission id>.pdf). These lessons are filed automatically',
+    'as soon as their PDF arrives; nothing else needs doing once the integration works.',
     '',
   ];
   for (const r of rows) {

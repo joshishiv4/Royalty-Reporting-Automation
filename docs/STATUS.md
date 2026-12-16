@@ -1,7 +1,7 @@
 # Status and plan
 
 Last updated **16 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 16 Dec update covers the studio-form fields entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
+than none, because it is believed. (The 16 Dec updates cover the studio-form fields entry and the PDF-names entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
 the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
@@ -33,6 +33,28 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 **What is left is the calculation itself.** Everything above is input. The royalty
 number — the thing the project is named for — has not been written. See "Not
 started" below.
+
+### Signed PDFs filed under the studio's names, 16 Dec 2026 - written, not deployed (HRRAFEBAV-191)
+
+The first real submission on the studio's form signed its lesson but was never filed: the form's
+Google Drive integration names PDFs `<First>-<Last>-<MM-DD-YYYY>.pdf`, and the filer looked only
+for `<submission id>.pdf`. Four PDFs sat in the drop folder.
+
+- **Drop folder:** a PDF is now this submission's if it is named `<submission id>.pdf` **or ends
+  `-<submission id>.pdf`** - the studio is changing its form to
+  `<First>-<Last>-<MM-DD-YYYY>-<submission id>.pdf`. Found with `name contains '<id>'` (Drive
+  matches hyphen-separated words, measured on the folder) and then checked exactly, so a longer
+  number that starts with the id is not taken.
+- **Filed name:** `First-Last-MM-DD-YYYY.pdf`, the studio's own pattern, **without** the start time
+  added in November. Two lessons on one day for one student now share a name in the same folder;
+  both are kept, each tagged with its lesson.
+- The 24-hour missing-PDF email now says the name must end with the Submission ID.
+- 10 new tests (1,416 in all); format, lint and typecheck clean.
+
+**Not done:** the new name shape has not been seen on a real upload - the studio has still to change
+the integration. PDFs already in the drop folder without the id stay there; each can be renamed by
+hand to `<submission id>.pdf`, and the next run files it. `0072`'s column comment on
+`drive_file_name` still shows the old pattern (no migration for a comment).
 
 ### The studio's Jotform form, 16 Dec 2026 - code written and verified on the form; not deployed (HRRAFEBAV-190)
 

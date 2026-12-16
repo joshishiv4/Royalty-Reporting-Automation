@@ -5,6 +5,7 @@ import {
   filedPdfName,
   FolderResolver,
   folderPath,
+  isInboxPdfFor,
   LESSON_TAG,
   missingSignoffFileSettings,
   monthFolderName,
@@ -42,7 +43,15 @@ function lesson(id: string, time: string, over: Partial<Row> = {}): Row {
   };
 }
 
+/** A PDF as the studio's form names it: "<Name>-<MM-DD-YYYY>-<submission id>.pdf". */
 const pdfInInbox = (id: string, submissionId: string): FakeFile => ({
+  id,
+  name: `Test-Student-10-30-2026-${submissionId}.pdf`,
+  parents: [INBOX],
+});
+
+/** A PDF as the developer's test form named it: "<submission id>.pdf". */
+const testFormPdfInInbox = (id: string, submissionId: string): FakeFile => ({
   id,
   name: `${submissionId}.pdf`,
   parents: [INBOX],
@@ -79,27 +88,57 @@ describe('names, as the studio spells them', () => {
     expect(monthFolderName('2027-01-01T09:00:00')).toBe('JANUARY 2027');
   });
 
-  it('file name: First-Last-MM-DD-YYYY-HHMMAM.pdf, the time telling same-day lessons apart', () => {
-    const early = filedPdfName({
-      dtl_start_local: '2026-10-30T17:30:00',
-      student_name: 'Test Student',
-    });
-    const late = filedPdfName({
-      dtl_start_local: '2026-10-30T19:30:00',
-      student_name: 'Test Student',
-    });
-    expect(early).toBe('Test-Student-10-30-2026-0530PM.pdf');
-    expect(late).toBe('Test-Student-10-30-2026-0730PM.pdf');
-    expect(early).not.toBe(late);
+  it('file name: First-Last-MM-DD-YYYY.pdf, with no start time (HRRAFEBAV-191)', () => {
+    expect(
+      filedPdfName({ dtl_start_local: '2026-10-30T17:30:00', student_name: 'Test Student' }),
+    ).toBe('Test-Student-10-30-2026.pdf');
   });
 
-  it('noon, midnight, morning, and a three-part name', () => {
+  // The studio asked for this, knowing it: the time no longer tells them apart.
+  it('two lessons on one day now get the SAME file name', () => {
+    const name = (t: string) =>
+      filedPdfName({ dtl_start_local: `2026-10-30T${t}:00`, student_name: 'Test Student' });
+    expect(name('17:30')).toBe(name('19:30'));
+  });
+
+  it('zero-padded month and day, a three-part name, and no name at all', () => {
     const name = (t: string, s = 'Mary Ann  Test') =>
-      filedPdfName({ dtl_start_local: `2026-11-02T${t}:00`, student_name: s });
-    expect(name('12:00')).toBe('Mary-Ann-Test-11-02-2026-1200PM.pdf');
-    expect(name('00:15')).toBe('Mary-Ann-Test-11-02-2026-1215AM.pdf');
-    expect(name('09:05')).toBe('Mary-Ann-Test-11-02-2026-0905AM.pdf');
+      filedPdfName({ dtl_start_local: `2026-01-02T${t}:00`, student_name: s });
+    expect(name('00:15')).toBe('Mary-Ann-Test-01-02-2026.pdf');
+    expect(name('12:00')).toBe('Mary-Ann-Test-01-02-2026.pdf');
     expect(name('09:05', '  ')).toBeNull();
+    expect(
+      filedPdfName({ dtl_start_local: 'not a date', student_name: 'Test Student' }),
+    ).toBeNull();
+  });
+});
+
+describe('isInboxPdfFor - which drop-folder file is this submission', () => {
+  const ID = '1234567890123456789';
+
+  it("the studio form's name: <Name>-<MM-DD-YYYY>-<submission id>.pdf", () => {
+    expect(isInboxPdfFor(`Test-Student-12-15-2026-${ID}.pdf`, ID)).toBe(true);
+  });
+
+  it("the test form's name: <submission id>.pdf", () => {
+    expect(isInboxPdfFor(`${ID}.pdf`, ID)).toBe(true);
+  });
+
+  it('the name without the id (the integration not yet changed) is not a match', () => {
+    expect(isInboxPdfFor('Test-Student-12-15-2026.pdf', ID)).toBe(false);
+  });
+
+  it('another submission, or an id that only starts or ends the same, is not a match', () => {
+    expect(isInboxPdfFor('Test-Student-12-15-2026-1234567890123456780.pdf', ID)).toBe(false);
+    expect(isInboxPdfFor(`Test-Student-12-15-2026-${ID}9.pdf`, ID)).toBe(false);
+    expect(isInboxPdfFor(`Test-Student-12-15-2026-1${ID}.pdf`, ID)).toBe(false);
+    expect(isInboxPdfFor(`Test-Student-12-15-2026-${ID} (1).pdf`, ID)).toBe(false);
+    expect(isInboxPdfFor(`Test-Student-12-15-2026-${ID}.pdf.tmp`, ID)).toBe(false);
+  });
+
+  it('an empty id matches nothing', () => {
+    expect(isInboxPdfFor('-.pdf', '')).toBe(false);
+    expect(isInboxPdfFor('.pdf', '')).toBe(false);
   });
 });
 
@@ -135,7 +174,7 @@ describe('processFiling', () => {
 
     const result = await processFiling(f.db, drive, new FolderResolver(drive), SETTINGS, LATE, NOW);
 
-    expect(result).toEqual({ kind: 'filed', name: 'Test-Student-10-30-2026-0730PM.pdf' });
+    expect(result).toEqual({ kind: 'filed', name: 'Test-Student-10-30-2026.pdf' });
     expect(pathOf(drive, 'pdf-2')).toEqual([
       'OCTOBER 2026',
       'OCTOBER 2026 - UNMERGED',
@@ -146,14 +185,15 @@ describe('processFiling', () => {
     expect(file?.appProperties?.[LESSON_TAG]).toBe(LATE);
     expect(f.tables.lesson_signoff?.[0]).toMatchObject({
       drive_file_id: 'pdf-2',
-      drive_file_name: 'Test-Student-10-30-2026-0730PM.pdf',
+      drive_file_name: 'Test-Student-10-30-2026.pdf',
       drive_folder_id: file?.parents[0],
       filed_at: NOW,
     });
   });
 
-  // THE CASE THE HIDDEN FIELD EXISTS FOR: each PDF goes to its own lesson's name.
-  it('two identical-looking lessons get their own PDFs and their own names', async () => {
+  // THE CASE THE HIDDEN FIELD EXISTS FOR: each PDF goes to its own lesson. Since
+  // HRRAFEBAV-191 the two also share a file name; the tag is what tells them apart.
+  it('two identical-looking lessons each file their own PDF, under the same name', async () => {
     const f = fakePostgrest({ lesson_signoff: [lesson(EARLY, '17:30'), lesson(LATE, '19:30')] });
     const drive = fakeDrive([pdfInInbox('pdf-1', '9001'), pdfInInbox('pdf-2', '9002')]);
     const folders = new FolderResolver(drive);
@@ -161,12 +201,15 @@ describe('processFiling', () => {
       processFiling(f.db, drive, folders, SETTINGS, EARLY, NOW),
       processFiling(f.db, drive, folders, SETTINGS, LATE, NOW),
     ]);
-    expect(drive.files.find((x) => x.id === 'pdf-1')?.name).toBe(
-      'Test-Student-10-30-2026-0530PM.pdf',
-    );
-    expect(drive.files.find((x) => x.id === 'pdf-2')?.name).toBe(
-      'Test-Student-10-30-2026-0730PM.pdf',
-    );
+    const pdf1 = drive.files.find((x) => x.id === 'pdf-1');
+    const pdf2 = drive.files.find((x) => x.id === 'pdf-2');
+    expect(pdf1?.name).toBe('Test-Student-10-30-2026.pdf');
+    expect(pdf2?.name).toBe('Test-Student-10-30-2026.pdf');
+    expect(pdf1?.appProperties?.[LESSON_TAG]).toBe(EARLY);
+    expect(pdf2?.appProperties?.[LESSON_TAG]).toBe(LATE);
+    expect(pdf1?.parents).toEqual(pdf2?.parents); // both kept, side by side
+    expect(f.tables.lesson_signoff?.find((r) => r.id === EARLY)?.drive_file_id).toBe('pdf-1');
+    expect(f.tables.lesson_signoff?.find((r) => r.id === LATE)?.drive_file_id).toBe('pdf-2');
     expect(drive.calls.create).toHaveLength(3); // one folder path, made once
   });
 
@@ -196,7 +239,7 @@ describe('processFiling', () => {
     const drive = fakeDrive([
       {
         id: 'pdf-2',
-        name: 'Test-Student-10-30-2026-0730PM.pdf',
+        name: 'Test-Student-10-30-2026.pdf',
         parents: ['iss-folder'],
         appProperties: { [LESSON_TAG]: LATE },
       },
@@ -219,6 +262,48 @@ describe('processFiling', () => {
     await processFiling(f.db, drive, new FolderResolver(drive), SETTINGS, LATE, NOW);
     expect(drive.calls.move).toEqual(['pdf-new']);
     expect(drive.files.find((x) => x.id === 'pdf-old')?.parents).toEqual([INBOX]);
+  });
+
+  // The developer's test form named PDFs "<submission id>.pdf"; still recognised.
+  it("files a PDF named the test form's way, <submission id>.pdf", async () => {
+    const f = fakePostgrest({ lesson_signoff: [lesson(LATE, '19:30')] });
+    const drive = fakeDrive([testFormPdfInInbox('pdf-2', '9002')]);
+    expect(
+      await processFiling(f.db, drive, new FolderResolver(drive), SETTINGS, LATE, NOW),
+    ).toEqual({ kind: 'filed', name: 'Test-Student-10-30-2026.pdf' });
+  });
+
+  // What the studio form produced on 16 Dec 2026, before its integration was changed.
+  it('waits on a PDF named without the submission id - it cannot be told apart', async () => {
+    const f = fakePostgrest({ lesson_signoff: [lesson(LATE, '19:30')] });
+    const drive = fakeDrive([
+      { id: 'pdf-2', name: 'Test-Student-10-30-2026.pdf', parents: [INBOX] },
+    ]);
+    expect(
+      await processFiling(f.db, drive, new FolderResolver(drive), SETTINGS, LATE, NOW),
+    ).toEqual({ kind: 'waiting-for-pdf' });
+    expect(drive.calls.move).toEqual([]);
+  });
+
+  // Drive's "name contains" also finds longer words starting with the id.
+  it('never takes another submission whose id merely starts with this one', async () => {
+    const f = fakePostgrest({ lesson_signoff: [lesson(LATE, '19:30')] });
+    const drive = fakeDrive([pdfInInbox('pdf-other', '90021')]);
+    expect(
+      await processFiling(f.db, drive, new FolderResolver(drive), SETTINGS, LATE, NOW),
+    ).toEqual({ kind: 'waiting-for-pdf' });
+    expect(drive.calls.move).toEqual([]);
+  });
+
+  // Only the drop folder is a source: a same-named file elsewhere is not this PDF.
+  it('ignores a matching name outside the drop folder', async () => {
+    const f = fakePostgrest({ lesson_signoff: [lesson(LATE, '19:30')] });
+    const drive = fakeDrive([
+      { ...pdfInInbox('pdf-elsewhere', '9002'), parents: ['other-folder'] },
+    ]);
+    expect(
+      await processFiling(f.db, drive, new FolderResolver(drive), SETTINGS, LATE, NOW),
+    ).toEqual({ kind: 'waiting-for-pdf' });
   });
 
   it('a lesson already filed is not looked up again', async () => {
