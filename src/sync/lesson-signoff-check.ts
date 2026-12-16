@@ -1,7 +1,13 @@
 import type { AppConfig, SignoffConfig } from '../config/schema.js';
 import type { JotformClient, JotformSubmission } from '../jotform/client.js';
 import type { SupabaseClient } from '../supabase/client.js';
-import { formatLessonDate, JOTFORM_FIELDS } from './lesson-signoff.js';
+import { formatLessonDate, formatLessonTime, JOTFORM_FIELDS } from './lesson-signoff.js';
+import {
+  DROPDOWN_FIELDS,
+  optionKey,
+  type OptionAliases,
+  withAlias,
+} from './lesson-signoff-options.js';
 
 /**
  * Lesson sign-off, phase 2: notice when a lesson's form comes back signed.
@@ -15,8 +21,10 @@ import { formatLessonDate, JOTFORM_FIELDS } from './lesson-signoff.js';
  *
  * WHY THE VISIBLE FIELDS ARE STILL CHECKED. The fields are read-only on screen,
  * but the link is a URL and anyone holding it can edit the query. A submission
- * is accepted only if student, date, teacher, course code and FI equal what was
- * sent; otherwise it is recorded as 'mismatch' and the lesson stays unsigned.
+ * is accepted only if student, date, teacher, course code, FI and lesson time
+ * equal what was sent - dates and times as a date and a time, everything else
+ * ignoring case and spacing (see `canonical`); otherwise it is recorded as
+ * 'mismatch' and the lesson stays unsigned.
  *
  * PUSHED, WITH A POLL BEHIND IT. Jotform's webhook (task 039,
  * lesson-signoff-webhook.ts) stores and checks one submission the moment it
@@ -33,13 +41,14 @@ const MAX_PAGES = 50;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The visible fields a submission must repeat exactly, by form unique name. */
+/** The visible fields a submission must repeat, by form unique name. */
 const VISIBLE_FIELDS = [
   JOTFORM_FIELDS.student,
   JOTFORM_FIELDS.date,
   JOTFORM_FIELDS.teacher,
   JOTFORM_FIELDS.courseCode,
   JOTFORM_FIELDS.fi,
+  JOTFORM_FIELDS.lessonTime,
 ] as const;
 
 export type SubmissionOutcome =
@@ -68,11 +77,42 @@ export interface ParsedSubmission {
 }
 
 /**
- * The text of one answer. Text boxes answer a string; a few Jotform field types
- * answer an object with a `prettyFormat`. Anything else is treated as blank.
+ * The text of one answer, as the studio would read it.
+ *
+ * Text boxes and dropdowns answer a string - for a dropdown, the chosen option's
+ * text. The studio's form (16 Dec 2026) also has three fields that answer an
+ * OBJECT, and each is turned into the text its own field shows:
+ *   Full Name   {first, last}               -> "First Last"
+ *   Date Picker {month, day, year}          -> "12/15/2026"
+ *   Time        {hourSelect, minuteSelect,  -> "03:30 PM"
+ *                ampm} or {timeInput, ampm}
+ * The parts are read first because they do not depend on the field's display
+ * setting; Jotform's own `prettyFormat` is the fallback, and anything else is
+ * blank. What is stored is this text - the comparison (`canonical`) is what
+ * forgives the different ways one date or time can be written.
  */
 function answerText(a: { answer?: unknown; prettyFormat?: unknown }): string {
   if (typeof a.answer === 'string') return a.answer;
+  if (typeof a.answer === 'object' && a.answer !== null) {
+    const o = a.answer as Record<string, unknown>;
+    const text = (k: string): string => {
+      const v = o[k];
+      return typeof v === 'string' ? v.trim() : '';
+    };
+    if ('first' in o || 'last' in o) {
+      return [text('first'), text('last')].filter((p) => p.length > 0).join(' ');
+    }
+    if (text('month') !== '' && text('day') !== '' && text('year') !== '') {
+      return `${text('month').padStart(2, '0')}/${text('day').padStart(2, '0')}/${text('year')}`;
+    }
+    const clock =
+      text('timeInput') !== ''
+        ? text('timeInput')
+        : text('hourSelect') !== '' && text('minuteSelect') !== ''
+          ? `${text('hourSelect')}:${text('minuteSelect')}`
+          : '';
+    if (clock !== '') return `${clock} ${text('ampm')}`.trim();
+  }
   if (typeof a.prettyFormat === 'string') return a.prettyFormat;
   return '';
 }
@@ -130,10 +170,95 @@ export function expectedAnswers(row: SignoffForCheck): Record<string, string> {
     [JOTFORM_FIELDS.teacher]: row.teacher_name ?? '',
     [JOTFORM_FIELDS.courseCode]: row.course_code,
     [JOTFORM_FIELDS.fi]: row.fi_title ?? '',
+    [JOTFORM_FIELDS.lessonTime]: formatLessonTime(row.dtl_start_local) ?? '',
   };
 }
 
 const norm = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
+const MONTH_NAMES = [
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+] as const;
+
+const p2 = (n: string | number): string => String(n).padStart(2, '0');
+
+/**
+ * A date written any of the ways this flow meets one, as YYYY-MM-DD; null if
+ * it is none of them.
+ *   "12/15/2026", "12-15-2026", "12.15.2026"  - the Date Picker (month first)
+ *   "2026-12-15"                              - ISO
+ *   "Tuesday, December 15, 2026", "Dec 15, 2026" - what the old text-box form sent
+ */
+export function canonicalDate(text: string): string | null {
+  const t = norm(text);
+  const mdy = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(t);
+  if (mdy !== null) return `${mdy[3]}-${p2(mdy[1] as string)}-${p2(mdy[2] as string)}`;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t);
+  if (iso !== null) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const long = /([A-Za-z]+)\.?\s+(\d{1,2}),\s*(\d{4})$/.exec(t);
+  if (long !== null) {
+    const word = (long[1] as string).toLowerCase();
+    const month = MONTH_NAMES.findIndex((m) => word.length >= 3 && m.startsWith(word));
+    if (month !== -1) return `${long[3]}-${p2(month + 1)}-${p2(long[2] as string)}`;
+  }
+  return null;
+}
+
+/** "3:30 PM", "03:30 PM", "3:30pm" -> "3:30 PM"; null when it is not a 12-hour time. */
+export function canonicalTime(text: string): string | null {
+  const m = /^(\d{1,2}):(\d{2})\s*([ap])\.?m\.?$/i.exec(norm(text));
+  if (m === null) return null;
+  const hour = Number(m[1]);
+  if (hour < 1 || hour > 12) return null;
+  return `${String(hour)}:${m[2] as string} ${(m[3] as string).toUpperCase()}M`;
+}
+
+/**
+ * What a field's answer must equal, once the ways of writing it are set aside.
+ *
+ * Date and Lesson Time compare as a calendar date and a clock time, so the Date
+ * Picker's "12/15/2026" equals the lesson's "Tuesday, December 15, 2026" and the
+ * Time field's "03:30 PM" equals "3:30 PM". Text that is not a date or time at
+ * all falls through to the plain rule, and so cannot equal a real one.
+ *
+ * EVERYTHING ELSE IGNORES CASE AND SPACING. The dropdowns return their option's
+ * text, and the studio's options are upper-cased where WellnessLiving is not
+ * ("SELF PAY" against "Self Pay", measured 16 Dec 2026). A parent who has to pick
+ * the FI by hand because the prefill missed picks the form's spelling of the
+ * same thing; refusing that would hold a real signature over capital letters,
+ * while a different name, course or FI still fails.
+ *
+ * THE DROPDOWNS GO FURTHER (HRRAFEBAV-190): the link names the FORM's option, so
+ * a correct submission answers in the form's spelling while lesson_signoff keeps
+ * WL's. Both sides are therefore read through the same aliases and the same
+ * `optionKey` the link used - "IN-HOME" equals "IN HOME", "Robert Sewall" equals
+ * "Rob Sewall" - and nothing looser than that.
+ */
+function canonical(field: string, value: string, aliases: OptionAliases): string {
+  if (field === JOTFORM_FIELDS.date) {
+    const d = canonicalDate(value);
+    if (d !== null) return d;
+  }
+  if (field === JOTFORM_FIELDS.lessonTime) {
+    const t = canonicalTime(value);
+    if (t !== null) return t;
+  }
+  if ((DROPDOWN_FIELDS as readonly string[]).includes(field)) {
+    return optionKey(withAlias(value, aliases));
+  }
+  return norm(value).toLowerCase();
+}
 
 /**
  * The verdict for one submission against the lesson its lessonId names (or null
@@ -142,6 +267,8 @@ const norm = (s: string): string => s.replace(/\s+/g, ' ').trim();
 export function judgeSubmission(
   sub: Pick<ParsedSubmission, 'submissionId' | 'answers' | 'hasSignature'>,
   row: SignoffForCheck | null,
+  /** SignoffConfig.optionAliases - the same pairs the link was built with. */
+  aliases: OptionAliases = [],
 ): { outcome: SubmissionOutcome; detail: string | null } {
   if (row === null) {
     return { outcome: 'unknown-lesson', detail: 'lessonId names no sign-off' };
@@ -156,8 +283,15 @@ export function judgeSubmission(
     return { outcome: 'mismatch', detail: 'the lesson was skipped - no link was sent for it' };
   }
   const expected = expectedAnswers(row);
+  // Lesson Time is compared only when the submission carries the field. A
+  // submission from the earlier text-box form, which had no time, is stored with
+  // no lessonTime answer at all and would otherwise fail on a field it never
+  // had; one from the studio's form always carries it - blank if untouched -
+  // and a blank time is then a mismatch like any other blank field.
   const wrong = VISIBLE_FIELDS.filter(
-    (f) => norm(sub.answers[f] ?? '') !== norm(expected[f] ?? ''),
+    (f) =>
+      (f !== JOTFORM_FIELDS.lessonTime || f in sub.answers) &&
+      canonical(f, sub.answers[f] ?? '', aliases) !== canonical(f, expected[f] ?? '', aliases),
   );
   if (wrong.length > 0) {
     return {
@@ -295,6 +429,8 @@ export async function processSubmission(
   db: SupabaseClient,
   submissionId: string,
   nowIso: string,
+  /** SignoffConfig.optionAliases, for the dropdown comparison. */
+  aliases: OptionAliases = [],
 ): Promise<SubmissionOutcome | 'already-checked' | 'gone'> {
   const stored = await db.select<StoredSubmission>(
     'jotform_submission',
@@ -319,6 +455,7 @@ export async function processSubmission(
   let verdict = judgeSubmission(
     { submissionId, answers: s.answers ?? {}, hasSignature: s.has_signature },
     row,
+    aliases,
   );
 
   if (verdict.outcome === 'signed' && row !== null && row.status !== 'signed') {

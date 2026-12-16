@@ -1,7 +1,7 @@
 # Status and plan
 
-Last updated **10 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 10 Dec update covers the reminders-paused entry
+Last updated **16 Dec 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 16 Dec update covers the studio-form fields entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
 the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
@@ -33,6 +33,40 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 **What is left is the calculation itself.** Everything above is input. The royalty
 number — the thing the project is named for — has not been written. See "Not
 started" below.
+
+### The studio's Jotform form, 16 Dec 2026 - code written and verified on the form; not deployed (HRRAFEBAV-190)
+
+The sign-off form moves from the developer's text-box test form to the studio's own form
+(`263491914580463`, "Clone of Student Lesson Confirmation Form (DO NOT DELETE)"): a Full Name, a
+Date Picker, three dropdowns (Teacher Name, Course Code, FI) and a new **Lesson Time** field.
+
+- **Link:** `buildPrefillUrl` writes each field in its own shape (`student[first]`/`[last]`,
+  `date[month]`/`[day]`/`[year]`, `lessonTime[timeInput]`/`[ampm]`) and names each dropdown
+  value as **the form's own option**, read from the form once per pass (`lesson-signoff-options.ts`):
+  alias first, then ignoring capitals, spaces and hyphens. Four aliases are built in, confirmed by
+  the studio 16 Dec 2026 (`Robert Sewall`→`Rob Sewall`, `METROPOLITAN`→`METDEV`,
+  `Brightway Living & Learning`→`BLL`, `Music Lee Inclided Guy`→`Music Lee Inclined Guy`);
+  `SIGNOFF_OPTION_ALIASES` adds more. So the form's dropdown lists did **not** need changing: 314 of the
+  316 recorded lessons map to an existing option in all three (measured against the live form);
+  the other 2 have no FI by design - held as `multiple-fi`.
+- **Hold:** a value with no option holds the lesson as `missing-detail` (approval queue: no link)
+  rather than emailing a blank required dropdown. An unreadable option list fails open.
+- **Check:** object answers read into text; dates and times compared as a date and a time; the
+  dropdowns through the same aliases and key; Lesson Time only on submissions that carry it, so
+  the old form's stored submissions are still judged.
+- **Verified:** the form's settings and options through the API; prefilled links built by this code
+  opened on the form for three cases (nothing submitted by us); one real test submission (made-up
+  student) read back through the API and judged `signed` by this code, with five negative cases
+  refused. 71 new tests; fourteen mutations, each red. No migration, no portal change.
+
+**Not done, and needed before go-live:**
+- **Configuration:** `JOTFORM_FORM_ID` and `JOTFORM_API_KEY` (from the account that owns the form)
+  are set only in one developer's local `.env`. GitHub secrets and Vercel still point at the old
+  test form - change them together, deliberately, with the approval gate on and reminders paused.
+- **The form:** the three dropdowns are not Read-only (a changed value is refused by the check, so
+  safe); the Course Code box is too narrow to show long names; the test submission should be
+  deleted from the Inbox.
+- An end-to-end run with a **real** lesson id (store, match, sign, file the PDF) has not been done.
 
 ### Reminders can be stopped entirely, 10 Dec 2026 - flag written, not yet set anywhere
 

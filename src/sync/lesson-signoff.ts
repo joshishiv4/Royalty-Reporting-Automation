@@ -1,6 +1,7 @@
 import type { AppConfig, SignoffConfig } from '../config/schema.js';
 import { htmlEmail, htmlLink, type SmtpClient } from '../notify/smtp.js';
 import type { SupabaseClient } from '../supabase/client.js';
+import { formOption, unmatchedDropdowns } from './lesson-signoff-options.js';
 
 /**
  * Lesson sign-off (task 038, phase 1): an attended SDC lesson -> one
@@ -50,8 +51,16 @@ import type { SupabaseClient } from '../supabase/client.js';
 export const ID_VISIT_ATTENDED = '3';
 
 /**
- * The master form's field unique names, read from the form via the Jotform API
- * on 25 Nov 2026. The go-live form must use the same names (docs/RUNBOOK.md).
+ * The master form's field unique names. The go-live form must use exactly these
+ * (docs/RUNBOOK.md) - Jotform ignores a prefill parameter it does not know,
+ * silently, so a renamed field shows up only as an empty box on the parent's
+ * screen.
+ *
+ * THE FIELD TYPES CHANGED ON 16 DEC 2026 (HRRAFEBAV-190), from the test form's
+ * read-only text boxes to the studio's form: Student is a Full Name field
+ * (first/last), Date a Date Picker, Teacher Name / Course Code / FI dropdowns, and
+ * Lesson Time a Time field. Each is prefilled in its own shape - see
+ * buildPrefillUrl, whose parameter forms were verified against the live form.
  */
 export const JOTFORM_FIELDS = {
   student: 'student',
@@ -59,6 +68,7 @@ export const JOTFORM_FIELDS = {
   teacher: 'teacherName',
   courseCode: 'courseCode',
   fi: 'fi',
+  lessonTime: 'lessonTime',
   lessonId: 'lessonId',
 } as const;
 
@@ -247,7 +257,11 @@ export function formatLessonDate(dtlLocal: string): string | null {
   }).format(new Date(Date.UTC(p.year, p.month - 1, p.day)));
 }
 
-/** "5:30 PM". For the email and, later, the file name - the form has no time. */
+/**
+ * "5:30 PM". For the email, the file name and the sign-off check's expected
+ * Lesson Time; the form's own field is prefilled from the parts instead
+ * ("05:30" + "PM", see buildPrefillUrl), and the check reads both as one time.
+ */
 export function formatLessonTime(dtlLocal: string): string | null {
   const p = localParts(dtlLocal);
   if (p === null) return null;
@@ -261,29 +275,69 @@ function pad(n: number): string {
 
 export interface SignoffFields {
   readonly studentName: string;
+  /** "Friday, October 30, 2026" - for the email's wording, not for the form. */
   readonly lessonDate: string;
   readonly teacherName: string;
   readonly courseCode: string;
   readonly fiTitle: string;
+  /**
+   * The lesson's studio-local start (session.dtl_start_local), from which the
+   * form's Date and Lesson Time parts are built. Carried as the raw timestamp so
+   * the link never re-parses a sentence written for a human.
+   */
+  readonly lessonStartLocal: string;
   /** lesson_signoff.id - goes in the form's HIDDEN lessonId field. */
   readonly lessonId: string;
 }
 
 /**
+ * A full name as the form's two boxes: the first word, then the rest.
+ *
+ * lesson_signoff keeps one joined name (`personName`), so the split is made
+ * here. It is cosmetic only: Jotform hands the two boxes back joined with a
+ * space, which is the stored name again, so where the line falls cannot make a
+ * signature fail to match. A two-word FIRST name lands with its second word in
+ * the Last box - visible, harmless, and the reason to store first and last
+ * separately if the studio minds.
+ */
+export function splitStudentName(name: string): { first: string; last: string } {
+  const words = name
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length > 0);
+  return { first: words[0] ?? '', last: words.slice(1).join(' ') };
+}
+
+/**
  * The prefilled link to the master form. Host and id are configuration; the
  * field names are the form's own unique names (JOTFORM_FIELDS). Encoded with
- * %20 rather than "+": Jotform's prefill was verified live with %20.
+ * %20 rather than "+", and with the brackets percent-encoded, as Jotform's
+ * prefill was verified live.
  *
- * WHY lessonId. The form shows no time, so two lessons on one day with the same
- * student, teacher, class and FI produce IDENTICAL visible forms (measured: one
- * SDC student had two 120-minute lessons with one teacher on 30 Oct 2026, 5:30
- * and 7:30 PM). The hidden lessonId is the only thing that tells the two
- * submissions apart. It is lesson_signoff.id (a random UUID), not k_visit: the
- * link sits in an email and its query can be edited, and a sequential WL key is
- * one digit away from another student's lesson.
+ * EACH FIELD IN ITS OWN SHAPE, verified against the studio's form on 16 Dec 2026
+ * by opening prefilled links (nothing submitted):
+ *   student[first], student[last]          - the Full Name field's two boxes
+ *   date[month], date[day], date[year]     - the Date Picker, zero-padded
+ *   lessonTime[timeInput], lessonTime[ampm] - "03:30" and "PM"
+ *   teacherName, courseCode, fi            - the dropdowns: the option's TEXT
+ *
+ * A DROPDOWN IS PREFILLED ONLY BY AN EXACT, CASE-SENSITIVE MATCH with one of its
+ * options: "Self Pay" left an FI dropdown whose option is "SELF PAY" on "Please
+ * Select". So each dropdown value is written as THE FORM'S OPTION for it
+ * (`formOption`, lesson-signoff-options.ts): an alias first, then the form's own
+ * spelling of the same text. With no option list read, WL's text goes as it is;
+ * with one read and no option found, WL's text goes too - the senders hold such
+ * a lesson before a link is ever built (`unmatchedDropdowns`).
+ *
+ * WHY lessonId. Two lessons on one day with the same student, teacher and class
+ * were identical forms until Lesson Time was added, and a mistyped time can still
+ * make them so; the hidden lessonId is what tells submissions apart. It is
+ * lesson_signoff.id (a random UUID), not k_visit: the link sits in an email and
+ * its query can be edited, and a sequential WL key is one digit away from another
+ * student's lesson.
  */
 export function buildPrefillUrl(
-  signoff: Pick<SignoffConfig, 'formHost' | 'formId'>,
+  signoff: Pick<SignoffConfig, 'formHost' | 'formId' | 'formOptions' | 'optionAliases'>,
   fields: SignoffFields,
 ): string {
   if (signoff.formHost === null || signoff.formId === null) {
@@ -294,12 +348,28 @@ export function buildPrefillUrl(
       'buildPrefillUrl: lessonId is required - without it a submission cannot be matched',
     );
   }
+  const start = localParts(fields.lessonStartLocal);
+  if (start === null) {
+    throw new Error('buildPrefillUrl: lessonStartLocal is not a local timestamp');
+  }
+  const name = splitStudentName(fields.studentName);
+  const hour12 = start.hour % 12 === 0 ? 12 : start.hour % 12;
+  const s = JOTFORM_FIELDS.student;
+  const d = JOTFORM_FIELDS.date;
+  const t = JOTFORM_FIELDS.lessonTime;
+  const option = (field: string, value: string): string =>
+    formOption(value, signoff.formOptions?.[field], signoff.optionAliases) ?? value;
   const params: ReadonlyArray<readonly [string, string]> = [
-    [JOTFORM_FIELDS.student, fields.studentName],
-    [JOTFORM_FIELDS.date, fields.lessonDate],
-    [JOTFORM_FIELDS.teacher, fields.teacherName],
-    [JOTFORM_FIELDS.courseCode, fields.courseCode],
-    [JOTFORM_FIELDS.fi, fields.fiTitle],
+    [`${s}[first]`, name.first],
+    [`${s}[last]`, name.last],
+    [`${d}[month]`, pad(start.month)],
+    [`${d}[day]`, pad(start.day)],
+    [`${d}[year]`, String(start.year)],
+    [JOTFORM_FIELDS.teacher, option(JOTFORM_FIELDS.teacher, fields.teacherName)],
+    [JOTFORM_FIELDS.courseCode, option(JOTFORM_FIELDS.courseCode, fields.courseCode)],
+    [JOTFORM_FIELDS.fi, option(JOTFORM_FIELDS.fi, fields.fiTitle)],
+    [`${t}[timeInput]`, `${pad(hour12)}:${pad(start.minute)}`],
+    [`${t}[ampm]`, start.hour < 12 ? 'AM' : 'PM'],
     [JOTFORM_FIELDS.lessonId, fields.lessonId],
   ];
   const query = params
@@ -697,6 +767,18 @@ export async function processLessonSignoff(
   if (skip === null && (student === null || teacher === null || lessonDate === null)) {
     skip = 'missing-detail';
   }
+  // A VALUE THE FORM HAS NO OPTION FOR is a missing detail too (HRRAFEBAV-190):
+  // the parent would meet a required dropdown on "Please Select". Held, not
+  // sent, and re-evaluated every run, so adding the option on the form (or an
+  // alias) releases it. Only when the form's options were read this run.
+  if (
+    skip === null &&
+    teacher !== null &&
+    fi !== null &&
+    unmatchedDropdowns({ teacherName: teacher, courseCode: code, fi: fi.title }, signoff).length > 0
+  ) {
+    skip = 'missing-detail';
+  }
 
   // The recipient is resolved BEFORE the row is written, so a lesson nobody can
   // be sent is stored as skipped rather than left pending and retried hourly
@@ -760,6 +842,7 @@ export async function processLessonSignoff(
     teacherName: teacher as string,
     courseCode: code,
     fiTitle: (fi as { title: string }).title,
+    lessonStartLocal: s.dtl_start_local,
     lessonId,
   };
   // Narrowed by the skip above: a recipient that could not sign became

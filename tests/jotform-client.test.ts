@@ -13,6 +13,40 @@ function respond(body: unknown, status = 200) {
     .mockResolvedValue(new Response(JSON.stringify(body), { status }));
 }
 
+describe('JotformClient.getQuestions', () => {
+  it("reads a form's questions with GET, the key in a header", async () => {
+    const fetch = respond({
+      responseCode: 200,
+      message: 'success',
+      content: {
+        '5': { qid: '5', name: 'teacherName', type: 'control_dropdown', options: 'A|B' },
+        '9': { qid: '9', type: 'control_head' },
+      },
+    });
+    const client = new JotformClient({ apiHost: HOST, apiKey: KEY }, { fetch });
+
+    const qs = await client.getQuestions('42');
+
+    // A question without a name is not one this flow can address.
+    expect(qs).toEqual([
+      { qid: '5', name: 'teacherName', type: 'control_dropdown', options: 'A|B' },
+    ]);
+    const [input, init] = fetch.mock.calls[0] ?? [];
+    expect(input).toBe(`https://${HOST}/form/42/questions`);
+    expect(input as string).not.toContain(KEY);
+    expect((init?.headers as Record<string, string>).APIKEY).toBe(KEY);
+    expect(init?.method).toBe('GET');
+  });
+
+  it('a 200 whose responseCode is not 200 is an error', async () => {
+    const client = new JotformClient(
+      { apiHost: HOST, apiKey: KEY },
+      { fetch: respond({ responseCode: 401, message: 'You are not authorized' }) },
+    );
+    await expect(client.getQuestions('42')).rejects.toThrow('Jotform error 401');
+  });
+});
+
 describe('JotformClient.listSubmissions', () => {
   it('sends the key as a header, never in the URL', async () => {
     const fetch = respond({ responseCode: 200, message: 'success', content: [{ id: '9001' }] });

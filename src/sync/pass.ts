@@ -1,5 +1,5 @@
 import { scrubMessage } from '../logging/redact.js';
-import type { AppConfig } from '../config/schema.js';
+import type { AppConfig, SignoffConfig } from '../config/schema.js';
 import type { GhlSearchResponse } from '../ghl/client.js';
 import { GhlRequestError } from '../ghl/client.js';
 import { GHL_PATHS } from '../ghl/endpoint.js';
@@ -48,6 +48,7 @@ import {
   processLessonSignoff,
 } from './lesson-signoff.js';
 import { approvedUnsent, releaseApprovedLesson } from './lesson-signoff-approval.js';
+import { type FormOptions, withFormOptions } from './lesson-signoff-options.js';
 import {
   missingSignoffCheckSettings,
   processSubmission,
@@ -139,6 +140,12 @@ export interface SyncPassDeps {
   smtp?: SmtpClient;
   /** Injected Jotform client for lesson_signoff_check. Tests pass a fake; production builds one. */
   jotform?: Pick<JotformClient, 'listSubmissions'>;
+  /**
+   * The form's dropdown options for the sign-off passes that build links
+   * (HRRAFEBAV-190). Tests pass them, or null for "not read"; production reads
+   * them from Jotform once per pass, and only when the pass first builds a link.
+   */
+  formOptions?: FormOptions | null;
   /** Injected Drive client for lesson_signoff_file and _report. Tests pass a fake; production builds one. */
   drive?: Pick<DriveClient, 'listFiles' | 'createFolder' | 'moveFile' | 'createSpreadsheet'>;
   /** Injected Sheets client for lesson_signoff_report (task 040). Tests pass a fake. */
@@ -1049,6 +1056,27 @@ export function runMemberGroupSyncPass(
 const SIGNOFF_SEND_RETRY_MS = 15 * 60_000;
 
 /**
+ * The sign-off config with the studio form's dropdown options read in
+ * (HRRAFEBAV-190), for a pass that builds prefilled links.
+ *
+ * READ AT MOST ONCE PER PASS, and only when the pass first needs it: a pass with
+ * nothing to send makes no Jotform call, and one with forty lessons makes one.
+ * Injected options (tests) are used as they are. A failed read leaves the
+ * options null and the pass carries on with WL's text - see `withFormOptions`
+ * for why that fails open.
+ */
+function signoffForLinks(config: AppConfig, deps: SyncPassDeps): () => Promise<SignoffConfig> {
+  let loaded: Promise<SignoffConfig> | null = null;
+  return () => {
+    if (deps.formOptions !== undefined) {
+      return Promise.resolve({ ...config.signoff, formOptions: deps.formOptions });
+    }
+    loaded ??= withFormOptions(config).then((r) => r.signoff);
+    return loaded;
+  };
+}
+
+/**
  * Runs the lesson sign-off pass (task 038, phase 1): every attended SDC lesson in
  * a sign-off class gets one lesson_signoff row and one email to SIGNOFF_TO with a
  * prefilled Jotform link. Reads only this database and sends mail - no WL call.
@@ -1080,6 +1108,7 @@ export function runLessonSignoffSyncPass(
     });
   }
   const smtp = deps.smtp ?? studioSmtpClient(config);
+  const signoff = signoffForLinks(config, deps);
   return runPass(config, deps, {
     jobName: 'lesson_signoff_sync',
     workType: 'lesson_signoff',
@@ -1097,7 +1126,7 @@ export function runLessonSignoffSyncPass(
         const result = await processLessonSignoff(
           db,
           smtp,
-          config.signoff,
+          await signoff(),
           kBusiness,
           item.target_key,
           nowIso(),
@@ -1134,6 +1163,7 @@ export function runLessonSignoffReleasePass(
     return Promise.resolve(notConfigured('lesson sign-off release', missing));
   }
   const smtp = deps.smtp ?? studioSmtpClient(config);
+  const signoff = signoffForLinks(config, deps);
   return runPass(config, deps, {
     jobName: 'lesson_signoff_release',
     workType: 'lesson_signoff_release',
@@ -1155,7 +1185,7 @@ export function runLessonSignoffReleasePass(
         const result = await releaseApprovedLesson(
           db,
           smtp,
-          config.signoff,
+          await signoff(),
           item.target_key,
           nowIso(),
         );
@@ -1244,7 +1274,7 @@ export function runLessonSignoffCheckPass(
     makeHandler:
       ({ db, nowIso }) =>
       async (item) => {
-        await processSubmission(db, item.target_key, nowIso());
+        await processSubmission(db, item.target_key, nowIso(), config.signoff.optionAliases);
         return { kind: 'done' };
       },
   });
@@ -1273,6 +1303,7 @@ export function runLessonSignoffRemindPass(
     return Promise.resolve(paused('lesson sign-off reminders', 'SIGNOFF_PAUSE_REMINDERS'));
   }
   const smtp = deps.smtp ?? studioSmtpClient(config);
+  const signoff = signoffForLinks(config, deps);
   return runPass(config, deps, {
     jobName: 'lesson_signoff_remind',
     workType: 'lesson_signoff_reminder',
@@ -1295,7 +1326,7 @@ export function runLessonSignoffRemindPass(
         const result = await processReminder(
           db,
           smtp,
-          config.signoff,
+          await signoff(),
           item.target_key,
           Date.parse(nowIso()),
         );
@@ -1336,6 +1367,7 @@ export function runLessonSignoffReportPass(
     return Promise.resolve(notConfigured('lesson sign-off month report', missing));
   }
   const smtp = deps.smtp ?? studioSmtpClient(config);
+  const signoff = signoffForLinks(config, deps);
   const d = config.signoff.drive;
   const sheetOn = missingSheetSettings(config).length === 0;
   const google = (): {
@@ -1373,7 +1405,7 @@ export function runLessonSignoffReportPass(
     workType: 'lesson_signoff_report',
     seed: async ({ db, kBusiness, nowIso }) => {
       const reports = await runMonthReport(
-        { db, smtp, signoff: config.signoff, kBusiness, google: sheetOn ? google : null },
+        { db, smtp, signoff: await signoff(), kBusiness, google: sheetOn ? google : null },
         Date.parse(nowIso()),
       );
       if (reports.failed.length > 0) {

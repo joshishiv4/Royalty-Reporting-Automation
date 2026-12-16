@@ -82,7 +82,7 @@ export interface WebhookDeps {
   readonly db: SupabaseClient;
   readonly jotform: Pick<JotformClient, 'getSubmission'>;
   readonly drive: Pick<DriveClient, 'listFiles' | 'createFolder' | 'moveFile'>;
-  readonly signoff: Pick<SignoffConfig, 'formId'> & {
+  readonly signoff: Pick<SignoffConfig, 'formId' | 'optionAliases'> & {
     readonly drive: Pick<SignoffDriveConfig, 'inboxFolderId' | 'rootFolderId'>;
   };
   readonly kBusiness: string;
@@ -166,7 +166,7 @@ export async function processWebhookSubmission(
 
   // Read back by Jotform's own id, never the one in the URL: they are the same
   // for a real submission, and nothing else gets this far.
-  const outcome = await processSubmission(deps.db, sub.id, iso());
+  const outcome = await processSubmission(deps.db, sub.id, iso(), deps.signoff.optionAliases);
 
   // 'already-checked' is the hourly pass getting there first - it may still be
   // unfiled, so the lesson is looked up either way rather than trusting `outcome`.

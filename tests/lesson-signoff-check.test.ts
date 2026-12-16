@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { JotformSubmission } from '../src/jotform/client.js';
 import {
+  canonicalDate,
+  canonicalTime,
   judgeSubmission,
   missingSignoffCheckSettings,
   parseSubmission,
@@ -116,10 +118,19 @@ describe('judgeSubmission', () => {
     expect(judgeSubmission(sub(), row)).toEqual({ outcome: 'signed', detail: null });
   });
 
-  it('ignores whitespace differences only', () => {
+  it('ignores spacing and capital letters', () => {
     expect(judgeSubmission(sub({ visible: { student: '  Test   Student ' } }), row).outcome).toBe(
       'signed',
     );
+    expect(judgeSubmission(sub({ visible: { fi: 'iss' } }), row).outcome).toBe('signed');
+  });
+
+  // The earlier form had no Lesson Time field, so its stored submissions carry
+  // no lessonTime answer at all. They must still be judged on what they had.
+  it('judges a submission from the earlier text-box form without a time field', () => {
+    const p = sub();
+    expect('lessonTime' in p.answers).toBe(false);
+    expect(judgeSubmission(p, row).outcome).toBe('signed');
   });
 
   // The fields are read-only on screen, but the link is a URL anyone can edit.
@@ -147,6 +158,206 @@ describe('judgeSubmission', () => {
 
   it('a skipped lesson (no link was ever sent) is not signed', () => {
     expect(judgeSubmission(sub(), { ...row, status: 'skipped' }).outcome).toBe('mismatch');
+  });
+});
+
+// THE STUDIO'S FORM (HRRAFEBAV-190, 16 Dec 2026): Full Name, Date Picker, three
+// dropdowns and a Time field. Three of those answer an OBJECT rather than text.
+describe("the studio's form - Full Name, Date Picker, dropdowns, Time", () => {
+  type StudioOver = {
+    first?: string;
+    last?: string;
+    date?: { month: string; day: string; year: string };
+    teacherName?: string;
+    courseCode?: string;
+    fi?: string;
+    time?: Record<string, string> | undefined;
+    prettyOnly?: boolean;
+  };
+
+  /** A submission from the studio's form, shaped as Jotform answers each field type. */
+  function studioSub(id: string, lessonId: string, o: StudioOver = {}): JotformSubmission {
+    const date = o.date ?? { month: '10', day: '30', year: '2026' };
+    const time =
+      'time' in o
+        ? o.time
+        : { timeInput: '07:30', hourSelect: '07', minuteSelect: '30', ampm: 'PM' };
+    const name = { first: o.first ?? 'Test', last: o.last ?? 'Student' };
+    return {
+      id,
+      form_id: FORM_ID,
+      status: 'ACTIVE',
+      answers: {
+        '3': o.prettyOnly
+          ? {
+              name: 'student',
+              type: 'control_fullname',
+              prettyFormat: `${name.first} ${name.last}`,
+            }
+          : { name: 'student', type: 'control_fullname', answer: name, prettyFormat: 'ignored' },
+        '4': o.prettyOnly
+          ? {
+              name: 'date',
+              type: 'control_datetime',
+              prettyFormat: `${date.month}/${date.day}/${date.year}`,
+            }
+          : { name: 'date', type: 'control_datetime', answer: date, prettyFormat: 'ignored' },
+        '5': {
+          name: 'teacherName',
+          type: 'control_dropdown',
+          answer: o.teacherName ?? 'Test Teacher',
+        },
+        '6': {
+          name: 'courseCode',
+          type: 'control_dropdown',
+          answer: o.courseCode ?? 'MUSIC FOR EVERYONE - LIVE PERFORMANCE INSTRUCTION - 120 MINUTES',
+        },
+        '7': {
+          name: 'signature',
+          type: 'control_signature',
+          answer: 'https://files.example.test/s.png',
+        },
+        '8': { name: 'fi', type: 'control_dropdown', answer: o.fi ?? 'ISS' },
+        '9':
+          time === undefined
+            ? { name: 'lessonTime', type: 'control_time' }
+            : o.prettyOnly
+              ? { name: 'lessonTime', type: 'control_time', prettyFormat: '07:30 PM' }
+              : { name: 'lessonTime', type: 'control_time', answer: time },
+        '10': { name: 'lessonId', type: 'control_textbox', answer: lessonId },
+      },
+    };
+  }
+
+  const early = lesson(EARLY, '17:30') as unknown as SignoffForCheck;
+  const late = lesson(LATE, '19:30') as unknown as SignoffForCheck;
+  const parse = (o: StudioOver = {}) => parseSubmission(studioSub('9101', LATE, o), FORM_ID);
+
+  it('reads each field type into the text its field shows', () => {
+    expect(parse().answers).toEqual({
+      student: 'Test Student',
+      date: '10/30/2026',
+      teacherName: 'Test Teacher',
+      courseCode: 'MUSIC FOR EVERYONE - LIVE PERFORMANCE INSTRUCTION - 120 MINUTES',
+      fi: 'ISS',
+      lessonTime: '07:30 PM',
+    });
+  });
+
+  it("falls back to Jotform's own prettyFormat when the parts are absent", () => {
+    expect(parse({ prettyOnly: true }).answers).toMatchObject({
+      student: 'Test Student',
+      date: '10/30/2026',
+      lessonTime: '07:30 PM',
+    });
+  });
+
+  it('reads a Time answered as hour and minute selects', () => {
+    const p = parse({ time: { hourSelect: '7', minuteSelect: '30', ampm: 'PM' } });
+    expect(p.answers['lessonTime']).toBe('7:30 PM');
+  });
+
+  it('signs when every field equals the lesson, each compared in its own way', () => {
+    expect(judgeSubmission(parse(), late)).toEqual({ outcome: 'signed', detail: null });
+  });
+
+  // The two identical-looking lessons of 30 Oct: the form now shows the time,
+  // so a submission whose time is the OTHER lesson's is refused, naming it.
+  it('refuses a time that is not the lesson the lessonId names', () => {
+    const v = judgeSubmission(parse({ time: { timeInput: '05:30', ampm: 'PM' } }), late);
+    expect(v.outcome).toBe('mismatch');
+    expect(v.detail).toContain('lessonTime: sent "7:30 PM", got "05:30 PM"');
+    expect(
+      judgeSubmission(parse({ time: { timeInput: '05:30', ampm: 'PM' } }), early).outcome,
+    ).toBe('signed');
+  });
+
+  it('refuses a Time field left blank on this form', () => {
+    const p = parse({ time: undefined });
+    expect(p.answers['lessonTime']).toBe('');
+    expect(judgeSubmission(p, late).outcome).toBe('mismatch');
+  });
+
+  it('refuses a different day, however it is written', () => {
+    const v = judgeSubmission(parse({ date: { month: '10', day: '31', year: '2026' } }), late);
+    expect(v.outcome).toBe('mismatch');
+    expect(v.detail).toContain('date:');
+  });
+
+  // The studio's dropdown options are upper-cased where WellnessLiving is not
+  // ("SELF PAY" / "Self Pay", measured 16 Dec 2026). A parent who picks the
+  // form's spelling of the same FI by hand has not edited anything.
+  it("accepts the form's capitalisation of a dropdown value", () => {
+    const selfPay = { ...late, fi_title: 'Self Pay' };
+    expect(judgeSubmission(parse({ fi: 'SELF PAY' }), selfPay).outcome).toBe('signed');
+  });
+
+  it('still refuses a different dropdown value', () => {
+    const v = judgeSubmission(parse({ teacherName: 'Other Teacher' }), late);
+    expect(v.outcome).toBe('mismatch');
+    expect(v.detail).toContain('teacherName');
+  });
+
+  // HRRAFEBAV-190: the link names the FORM's option, so a correct submission
+  // answers in the form's spelling while lesson_signoff keeps WL's.
+  it("signs when the answer is the form's option for the WL value", () => {
+    const robert = {
+      ...late,
+      teacher_name: 'Robert Sewall',
+      course_code: 'MUSIC FOR EVERYONE - IN-HOME - 60 MINUTES',
+    };
+    const sub = parse({
+      teacherName: 'Rob Sewall',
+      courseCode: 'MUSIC FOR EVERYONE - IN HOME - 60 MINUTES',
+    });
+    expect(judgeSubmission(sub, robert, [['Robert Sewall', 'Rob Sewall']]).outcome).toBe('signed');
+    // Without the alias the two names are different people.
+    const v = judgeSubmission(sub, robert);
+    expect(v.outcome).toBe('mismatch');
+    expect(v.detail).toContain('teacherName');
+    expect(v.detail).not.toContain('courseCode');
+  });
+
+  it('does not let an alias make a different value match', () => {
+    const robert = { ...late, teacher_name: 'Robert Sewall' };
+    expect(
+      judgeSubmission(parse({ teacherName: 'Rob Flow' }), robert, [['Robert Sewall', 'Rob Sewall']])
+        .outcome,
+    ).toBe('mismatch');
+  });
+});
+
+describe('canonicalDate', () => {
+  it.each([
+    ['12/15/2026', '2026-12-15'],
+    ['1/5/2027', '2027-01-05'],
+    ['12-15-2026', '2026-12-15'],
+    ['12.15.2026', '2026-12-15'],
+    ['2026-12-15', '2026-12-15'],
+    ['Tuesday, December 15, 2026', '2026-12-15'],
+    ['Dec 15, 2026', '2026-12-15'],
+    ['Sept. 3, 2026', '2026-09-03'],
+  ])('reads %s as %s', (text, iso) => {
+    expect(canonicalDate(text)).toBe(iso);
+  });
+
+  it.each(['', 'not a date', '15', 'Smarch 3, 2026'])('is null for %j', (text) => {
+    expect(canonicalDate(text)).toBeNull();
+  });
+});
+
+describe('canonicalTime', () => {
+  it.each([
+    ['3:30 PM', '3:30 PM'],
+    ['03:30 PM', '3:30 PM'],
+    ['3:30pm', '3:30 PM'],
+    ['12:05 a.m.', '12:05 AM'],
+  ])('reads %s as %s', (text, canon) => {
+    expect(canonicalTime(text)).toBe(canon);
+  });
+
+  it.each(['', '15:30', '13:30 PM', '0:30 AM', 'noon'])('is null for %j', (text) => {
+    expect(canonicalTime(text)).toBeNull();
   });
 });
 
