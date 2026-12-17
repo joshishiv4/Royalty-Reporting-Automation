@@ -7,8 +7,10 @@ name: sync
 # normal way each one ended.
 #
 # A GitHub Actions runner has no such cap. So the work moved to where the clock
-# is not the constraint, and it runs through `sync:full-parallel`, which starts
-# every pass concurrently instead of walking them one behind another.
+# is not the constraint, and it runs through `sync:full-parallel`, which runs
+# the passes concurrently instead of walking them one behind another - spaced a
+# few seconds apart, with at most three queue-heavy passes at once, since
+# 17 Dec 2026 (SCHEDULED_PACING in src/sync/pass.ts).
 #
 # WHY THE PASSES ARE SAFE TO RUN THIS WAY. Each takes a database lease (5 min,
 # heartbeat-extended) and the durable queue is the cursor, so a run that is
@@ -20,10 +22,24 @@ name: sync
 
 on:
   schedule:
-    # Hourly. Raise it if the queue keeps a backlog; lower it if Actions minutes
-    # matter more than freshness. The first run after a long outage does the
-    # whole backlog in ONE run rather than needing one invocation per 400 items.
-    - cron: '0 * * * *'
+    # Hourly at :17 (17 Dec 2026; was '0 * * * *', hourly at :00).
+    #
+    # NOT :00. GitHub delays and can drop scheduled runs at the top of the hour,
+    # its busiest minute - and did: between 11 and 17 Dec the "hourly" sync
+    # started only every 8-20 hours. :17 also stays clear of queue-prune (:50).
+    #
+    # STILL HOURLY. Three jobs (client_list_sync, tx_item_sync, tx_payment_sync)
+    # resume a WellnessLiving report across runs, and the handle lives
+    # REPORT_HARD_TIMEOUT_MS (3 hours): the schedule must fire at least three
+    # times inside that, or the handle expires before the next run can poll it
+    # and the job never completes (Sep 2026; tests/report-handle-ttl.test.ts
+    # holds this). Every 2 hours was considered on 17 Dec and refused for it.
+    # A run longer than an hour is fine: the concurrency group below queues the
+    # next one behind it, never beside it.
+    #
+    # The first run after a long outage still does the whole backlog in ONE run
+    # rather than needing one invocation per 400 items.
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 concurrency:

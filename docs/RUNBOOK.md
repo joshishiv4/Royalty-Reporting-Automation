@@ -722,7 +722,7 @@ plan limit rather than a preference.
 
 | Where                                                                         | What                            | Why there                                               |
 | ----------------------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------- |
-| [`.github/workflows/sync.yml`](../.github/workflows/sync.yml)                 | Hourly, the whole sync          | A runner has no 60-second cap                           |
+| [`.github/workflows/sync.yml`](../.github/workflows/sync.yml)                 | Hourly at :17, the whole sync   | A runner has no 60-second cap                           |
 | [`.github/workflows/sync-monthly.yml`](../.github/workflows/sync-monthly.yml) | Monthly re-read                 | Same cap, and this is the pass that needs the time most |
 | [`.github/workflows/alerts.yml`](../.github/workflows/alerts.yml)             | Daily 06:00, the watchdog sweep | Moved off Vercel — see the warning below                |
 | [`.github/workflows/sync-range.yml`](../.github/workflows/sync-range.yml)     | An arbitrary range, by hand     | No cadence — it runs when somebody asks                 |
@@ -749,7 +749,13 @@ invocations** at roughly 400 items each, each ending in a 504.
 
 A GitHub Actions runner has no cap; a job may run six hours. So the work moved to
 where the clock is not the constraint, and it runs as **`sync:full-parallel`**,
-which starts every pass concurrently rather than walking them one behind another.
+which runs the passes concurrently rather than walking them one behind another —
+spaced 2 s apart, with at most three queue-heavy passes at once, since 17 Dec 2026
+(`SCHEDULED_PACING`). It runs hourly at **:17**, not :00: GitHub delays and drops
+schedules at the top of the hour, and between 11 and 17 Dec the "hourly" run
+started only every 8–20 hours. It must stay at least hourly: three jobs resume a
+WellnessLiving report across runs, and the handle lives 3 hours
+(`REPORT_HARD_TIMEOUT_MS`, held by `tests/report-handle-ttl.test.ts`).
 A backlog that needed one invocation per 400 items now goes in a single run.
 **Nothing about the Vercel account changed.**
 
@@ -1491,6 +1497,14 @@ applied` when it is missing). It sets autovacuum on this table to start at
 500, and a chunk that hits a statement timeout is sent again up to 3 times. That
 keeps one slow statement from failing a pass; it does not make a bloated table
 fast.
+
+**Not every `57014` is the queue.** Read the `[table=…]` in the error first
+(`sync_run.error`). `[table=purchase]` on `receipt_sync` and `[table=attendance]`
+on `lesson_signoff_sync` were missing indexes, not bloat — Actions runs #337 and
+#339, 14 and 16 Dec 2026. `0091` adds both. **Apply it while no `sync` run is in
+progress** (plain index builds block writes on those two tables for the seconds
+they take), and deploy the `receipt_sync` change with it: the new seed pages by
+key, and without `0091` that is still a scan of `purchase`.
 
 ---
 

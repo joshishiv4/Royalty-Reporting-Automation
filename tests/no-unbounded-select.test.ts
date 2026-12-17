@@ -135,7 +135,12 @@ describe('no read can silently take the first 1,000 rows', () => {
     const pass = readFileSync(join(ROOT, 'src/sync/pass.ts'), 'utf8');
     const personSeeds = pass.match(/db\.selectAll<\{ uid: string \}>\(\s*'person',/g) ?? [];
     expect(personSeeds).toHaveLength(4);
-    expect(pass).toMatch(/db\.selectAll<[^>]*>\(\s*'session',/);
+    // The session seed pages BY KEY since 17 Dec 2026 (sessionKeysByKey), not
+    // with selectAll - still never an unbounded read: every page carries a limit.
+    expect(pass).toMatch(/const sessions = await sessionKeysByKey\(db, kBusiness\);/);
+    const reader = /export async function sessionKeysByKey[\s\S]*?\n}\n/.exec(pass)?.[0] ?? '';
+    expect(reader).toMatch(/'session',/);
+    expect(reader).toMatch(/&limit=\$\{String\(SESSION_KEY_PAGE\)\}/);
   });
 });
 
