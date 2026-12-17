@@ -3,6 +3,7 @@ import { SupabaseError, type SupabaseClient } from '../src/supabase/client.js';
 import { WlRequestError } from '../src/wl/client.js';
 import {
   claimBatch,
+  afterRowFilter,
   enqueue,
   ENQUEUE_CHUNK,
   ENQUEUE_CHUNK_ATTEMPTS,
@@ -345,9 +346,9 @@ describe('enqueue', () => {
     const { db, calls } = fakeDb({
       select: (_table, query) => {
         pages += 1;
-        // The offset moves forward on the second call; on the third call the
-        // second batch has been requested and we return empty.
-        if (query.includes('offset=0')) return firstPage;
+        // The first page carries no "after this row" filter; the second starts
+        // after the last row of the first, and comes back empty.
+        if (!query.includes('&or=')) return firstPage;
         return [];
       },
     });
@@ -359,10 +360,15 @@ describe('enqueue', () => {
     ]);
     expect(added).toBe(0);
     expect(pages).toBeGreaterThanOrEqual(2);
-    // Both offsets must actually be requested.
-    expect(calls.some((c) => c.op === 'select' && (c.query ?? '').includes('offset=0'))).toBe(true);
-    expect(calls.some((c) => c.op === 'select' && (c.query ?? '').includes('offset=1000'))).toBe(
-      true,
+    // The second page must be asked for, AFTER the last row of the first - by
+    // key (17 Dec 2026), never by offset.
+    const active = calls.filter(
+      (c) => c.op === 'select' && (c.query ?? '').includes('state=in.(pending,in_progress)'),
+    );
+    expect(active.some((c) => (c.query ?? '').includes('offset='))).toBe(false);
+    expect(decodeURIComponent(active[1]?.query ?? '')).toContain(
+      '&or=(work_type.gt."purchase_receipt",and(work_type.eq."purchase_receipt",target_key.gt."existing-999"),' +
+        'and(work_type.eq."purchase_receipt",target_key.eq."existing-999",k_business.gt."111111"))',
     );
     expect(calls.some((c) => c.op === 'insert')).toBe(false);
   });
@@ -524,7 +530,8 @@ describe('enqueue cannot be broken by a racing run', () => {
     const db = {
       select: vi.fn((table: string, query: string) => {
         if (table === 'sync_queue' && query.includes('state=in.(pending,in_progress)')) {
-          return Promise.resolve(query.includes('offset=0') ? active : []);
+          // The first page is the one with no "after this row" filter.
+          return Promise.resolve(query.includes('&or=') ? [] : active);
         }
         return Promise.resolve([]);
       }),
@@ -728,5 +735,134 @@ describe('enqueue survives a slow statement', () => {
 
     await expect(enqueue(h.db, targets(1), NOW, { sleep: h.sleep })).rejects.toThrow(TypeError);
     expect(h.sent).toHaveLength(1);
+  });
+});
+
+/**
+ * BY KEY, NOT OFFSET (17 Dec 2026). enqueue()'s two dedupe reads paged by
+ * offset: the fresh-done window held 28,737 session_attendance rows, and a page
+ * at offset 20,000 took 2.0 s on an idle database - inside every attendance_sync
+ * seed, during a scheduled run whose other reads were timing out. Each page now
+ * starts after the last row of the one before.
+ */
+describe('afterRowFilter - "the rows after this one", for keyset paging', () => {
+  const plain = (f: string) => decodeURIComponent(f);
+
+  it('one column: just greater than', () => {
+    expect(plain(afterRowFilter(['k'], ['5']))).toBe('&k=gte.5&or=(k.gt."5")');
+  });
+
+  it("two columns: the session seed's primary key", () => {
+    expect(plain(afterRowFilter(['k_period', 'dt'], ['10', '2026-11-24T22:30:00+00:00']))).toBe(
+      '&k_period=gte.10&or=(k_period.gt."10",and(k_period.eq."10",dt.gt."2026-11-24T22:30:00+00:00"))',
+    );
+  });
+
+  it('three columns: equal on every earlier column, greater on the last', () => {
+    expect(plain(afterRowFilter(['a', 'b', 'c'], ['1', '2', '3']))).toBe(
+      '&a=gte.1&or=(a.gt."1",and(a.eq."1",b.gt."2"),and(a.eq."1",b.eq."2",c.gt."3"))',
+    );
+  });
+
+  it('quotes and escapes, so | , : . " and \\ in a key cannot change the filter', () => {
+    const f = plain(afterRowFilter(['target_key'], ['a|b,c:d.e"f\\g']));
+    expect(f).toBe('&target_key=gte.a|b,c:d.e"f\\g&or=(target_key.gt."a|b,c:d.e\\"f\\\\g")');
+  });
+
+  // The bound sits outside the OR, where PostgREST does not unquote: a quoted
+  // value there would be compared WITH its quotes. Encoded, so a timestamp's +
+  // reaches the server as + and not as a space.
+  it('bounds the leading column, unquoted and encoded', () => {
+    const raw = afterRowFilter(['updated_at', 'id'], ['2026-12-17T03:05:12.5+00:00', 'x']);
+    expect(raw.startsWith('&updated_at=gte.2026-12-17T03%3A05%3A12.5%2B00%3A00&or=(')).toBe(true);
+  });
+
+  it('refuses a mismatched or empty column list', () => {
+    expect(() => afterRowFilter([], [])).toThrow();
+    expect(() => afterRowFilter(['a', 'b'], ['1'])).toThrow();
+  });
+});
+
+describe('enqueue dedupe reads page by key', () => {
+  /** n rows in the active index's order. */
+  const activeRows = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      work_type: 'session_attendance',
+      target_key: `k${String(i).padStart(5, '0')}`,
+      k_business: '111111',
+    }));
+  /** A fake that serves the active read by key: rows after the cursor's target_key. */
+  const activeByKey = (rows: ReturnType<typeof activeRows>) => (_t: string, q: string) => {
+    if (!q.includes('state=in.(pending,in_progress)')) return [];
+    const m = /target_key\.gt\."([^"]+)"/.exec(decodeURIComponent(q));
+    const from = m === null ? 0 : rows.findIndex((r) => r.target_key === m[1]) + 1;
+    return rows.slice(from, from + 1000);
+  };
+
+  it('a target active only on page 3 of the queue is still not queued twice', async () => {
+    const rows = activeRows(2500);
+    const { db, calls } = fakeDb({ select: activeByKey(rows) });
+
+    const added = await enqueue(db, [
+      { work_type: 'session_attendance', target_key: 'k02345', k_business: '111111' },
+      { work_type: 'session_attendance', target_key: 'new-one', k_business: '111111' },
+    ]);
+
+    expect(added).toBe(1);
+    const reads = calls.filter((c) => (c.query ?? '').includes('state=in.(pending,in_progress)'));
+    expect(reads).toHaveLength(3);
+    expect(reads.some((c) => (c.query ?? '').includes('offset='))).toBe(false);
+  });
+
+  it('the fresh-done read selects its cursor columns and pages after (updated_at, id)', async () => {
+    const NOW_MS = Date.parse('2026-12-17T10:00:00Z');
+    const done = Array.from({ length: 1500 }, (_, i) => ({
+      work_type: 'session_attendance',
+      target_key: `d${String(i).padStart(5, '0')}`,
+      k_business: '111111',
+      updated_at: `2026-12-17T0${String(Math.floor(i / 500))}:00:00.${String(i % 500).padStart(6, '0')}+00:00`,
+      id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    }));
+    const { db, calls } = fakeDb({
+      select: (_t, q) => {
+        if (!q.includes('state=eq.done')) return [];
+        const m = /id\.gt\."([^"]+)"/.exec(decodeURIComponent(q));
+        const from = m === null ? 0 : done.findIndex((r) => r.id === m[1]) + 1;
+        return done.slice(from, from + 1000);
+      },
+    });
+
+    const added = await enqueue(
+      db,
+      [
+        { work_type: 'session_attendance', target_key: 'd01234', k_business: '111111' },
+        { work_type: 'session_attendance', target_key: 'fresh', k_business: '111111' },
+      ],
+      undefined,
+      { now: () => NOW_MS },
+    );
+
+    // d01234 finished inside the window, on the SECOND page: covered, not re-queued.
+    expect(added).toBe(1);
+    const reads = calls.filter((c) => (c.query ?? '').includes('state=eq.done'));
+    expect(reads).toHaveLength(2);
+    expect(
+      reads.every((c) =>
+        (c.query ?? '').includes('select=work_type,target_key,k_business,updated_at,id'),
+      ),
+    ).toBe(true);
+    expect(reads.some((c) => (c.query ?? '').includes('offset='))).toBe(false);
+    const last = done[999];
+    expect(decodeURIComponent(reads[1]?.query ?? '')).toContain(
+      `&or=(updated_at.gt."${last?.updated_at}",and(updated_at.eq."${last?.updated_at}",id.gt."${last?.id}"))`,
+    );
+  });
+
+  it('exactly one full page asks once more, then stops', async () => {
+    const { db, calls } = fakeDb({ select: activeByKey(activeRows(1000)) });
+    await enqueue(db, [{ work_type: 'session_attendance', target_key: 'x', k_business: '111111' }]);
+    expect(
+      calls.filter((c) => (c.query ?? '').includes('state=in.(pending,in_progress)')),
+    ).toHaveLength(2);
   });
 });

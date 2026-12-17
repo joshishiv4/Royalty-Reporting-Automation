@@ -311,6 +311,46 @@ export const ENQUEUE_CHUNK = 200;
  */
 export const ENQUEUE_CHUNK_ATTEMPTS = 3;
 
+/**
+ * A value inside a PostgREST `or=(...)` filter, quoted and URL-encoded. Quoted
+ * because keys carry characters the filter grammar reads as its own - `:` and
+ * `.` in a timestamp, `|` and `,` in a target key; a quote or backslash inside
+ * is escaped.
+ */
+export function quotedFilterValue(value: string): string {
+  return encodeURIComponent(`"${value.replace(/["\\]/g, (c) => `\\${c}`)}"`);
+}
+
+/**
+ * `&or=(...)` selecting the rows that come AFTER `values` in the order of
+ * `columns` - keyset paging, for a read ordered ascending by those columns:
+ *
+ *   (a > A) or (a = A and b > B) or (a = A and b = B and c > C)
+ *
+ * The columns must be unique together over the rows read, or a page boundary
+ * inside a tie would skip the rest of it.
+ *
+ * WITH A LOWER BOUND ON THE LEADING COLUMN (`a >= A`), which the OR already
+ * implies: it is there for the planner, which cannot seek an index on an OR but
+ * can on a range. Measured on the 28,737-row fresh-done read, 17 Dec 2026: the
+ * slowest page 1,158 ms with the OR alone, 589 ms with the bound. Not quoted -
+ * outside a logical filter quotes would be read as part of the value.
+ */
+export function afterRowFilter(columns: readonly string[], values: readonly string[]): string {
+  if (columns.length === 0 || columns.length !== values.length) {
+    throw new Error('afterRowFilter needs one value per column');
+  }
+  const terms = columns.map((column, i) => {
+    const equal = columns
+      .slice(0, i)
+      .map((c, j) => `${c}.eq.${quotedFilterValue(values[j] ?? '')}`);
+    const greater = `${column}.gt.${quotedFilterValue(values[i] ?? '')}`;
+    return equal.length === 0 ? greater : `and(${[...equal, greater].join(',')})`;
+  });
+  const bound = `&${columns[0] ?? ''}=gte.${encodeURIComponent(values[0] ?? '')}`;
+  return `${bound}&or=(${terms.join(',')})`;
+}
+
 /** The pause before the second try; the third waits twice as long. */
 export const ENQUEUE_RETRY_PAUSE_MS = 2_000;
 
@@ -340,15 +380,30 @@ export async function enqueue(
   // same trap as the fresh-done read below. On 1 Oct 2026 session_attendance
   // (16,608 pending) timed out ordered by id on every try and took 353 ms in
   // index order; it was killing attendance_sync before it claimed anything.
+  //
+  // BY KEY, NOT OFFSET (17 Dec 2026): each page starts after the last row of the
+  // one before, on the same three columns - unique among active rows, by that
+  // same index - so the read walks the index from a known row instead of
+  // finding and discarding every row before an offset.
   const ACTIVE_ORDER = 'order=work_type.asc,target_key.asc,k_business.asc';
-  for (let offset = 0; ; offset += PAGE) {
-    const page = await db.select<{ work_type: string; target_key: string; k_business: string }>(
-      'sync_queue',
-      `${scope}&state=in.(pending,in_progress)&${ACTIVE_ORDER}&limit=${PAGE}&offset=${offset}` +
-        `&select=work_type,target_key,k_business`,
-    );
+  for (let last: { work_type: string; target_key: string; k_business: string } | null = null; ;) {
+    const after =
+      last === null
+        ? ''
+        : afterRowFilter(
+            ['work_type', 'target_key', 'k_business'],
+            [last.work_type, last.target_key, last.k_business],
+          );
+    const page: Array<{ work_type: string; target_key: string; k_business: string }> =
+      await db.select<{ work_type: string; target_key: string; k_business: string }>(
+        'sync_queue',
+        `${scope}&state=in.(pending,in_progress)${after}&${ACTIVE_ORDER}&limit=${PAGE}` +
+          `&select=work_type,target_key,k_business`,
+      );
     for (const row of page) seen.add(targetKey(row));
-    if (page.length < PAGE) break;
+    const tail = page[page.length - 1];
+    if (page.length < PAGE || tail === undefined) break;
+    last = tail;
   }
 
   // Fresh-done window: a target completed inside it is treated as already
@@ -365,19 +420,31 @@ export async function enqueue(
     // purchase_item_element (243,475 done, none fresh) took 310 ms unordered and
     // hit the statement timeout ordered by id. id stays as the tie-break so the
     // pages are stable; a row finishing mid-read lands at the end, not mid-page.
-    for (let offset = 0; ; offset += PAGE) {
-      const page = await db.select<{
-        work_type: string;
-        target_key: string;
-        k_business: string;
-      }>(
+    //
+    // BY KEY, NOT OFFSET (17 Dec 2026): each page starts after the last
+    // (updated_at, id) of the one before. On offset this window was 28,737
+    // session_attendance rows, and a page at offset 20,000 took 2.0 s on an idle
+    // database - inside every attendance_sync seed, during a scheduled run.
+    type DoneRow = {
+      work_type: string;
+      target_key: string;
+      k_business: string;
+      updated_at: string;
+      id: string;
+    };
+    for (let last: DoneRow | null = null; ;) {
+      const after =
+        last === null ? '' : afterRowFilter(['updated_at', 'id'], [last.updated_at, last.id]);
+      const page: DoneRow[] = await db.select<DoneRow>(
         'sync_queue',
-        `${scope}&state=eq.done&updated_at=gte.${cutoff}` +
-          `&order=updated_at.asc,id.asc&limit=${PAGE}&offset=${offset}` +
-          `&select=work_type,target_key,k_business`,
+        `${scope}&state=eq.done&updated_at=gte.${cutoff}${after}` +
+          `&order=updated_at.asc,id.asc&limit=${PAGE}` +
+          `&select=work_type,target_key,k_business,updated_at,id`,
       );
       for (const row of page) seen.add(targetKey(row));
-      if (page.length < PAGE) break;
+      const tail = page[page.length - 1];
+      if (page.length < PAGE || tail === undefined) break;
+      last = tail;
     }
   }
 

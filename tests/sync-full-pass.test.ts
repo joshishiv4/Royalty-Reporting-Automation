@@ -4,8 +4,12 @@ import type { SupabaseClient } from '../src/supabase/client.js';
 import type { WlClient } from '../src/wl/client.js';
 import {
   FULL_SYNC_WAVES,
+  NO_PACING,
   runFullSyncPass,
   runFullSyncPassParallel,
+  SCHEDULED_PACING,
+  type ParallelPacing,
+  type SyncPassDeps,
   type SyncPassSummary,
   type WaveEntry,
 } from '../src/sync/pass.js';
@@ -574,5 +578,243 @@ describe('no run stops early unless the caller asked it to', () => {
     // The api route relies on exactly this: stop STARTING work before the
     // platform kills the function, and report what is left.
     expect(summary.passes.some((p) => !p.ran)).toBe(true);
+  });
+});
+
+/**
+ * PACING (17 Dec 2026). Nine of twelve scheduled runs failed on database
+ * timeouts because all 24 passes started in the same second. The scheduled run
+ * now spaces starts out and caps the queue-heavy passes; every other caller
+ * keeps today's behaviour. These pin both halves, and that pacing can neither
+ * lose a pass, break a wait, deadlock, nor stretch a run past its budget.
+ */
+describe('runFullSyncPassParallel - pacing', () => {
+  const ok: SyncPassSummary = {
+    runId: 'r',
+    state: 'ok',
+    claimed: 0,
+    done: 0,
+    requeued: 0,
+    dead: 0,
+    itemsRemaining: 0,
+  };
+  const flush = async (times = 5) => {
+    for (let i = 0; i < times; i += 1) await new Promise((r) => setTimeout(r, 0));
+  };
+
+  /** A pass that records its start, its budget and the passes running beside it. */
+  function tracked(
+    name: string,
+    world: {
+      log: string[];
+      running: Set<string>;
+      peak: { n: number };
+      budgets: Map<string, number>;
+    },
+    opts: { held?: boolean; fail?: boolean; after?: string[] } = {},
+  ) {
+    let release: () => void = () => undefined;
+    const gate = opts.held === true ? new Promise<void>((r) => (release = r)) : Promise.resolve();
+    const entry: WaveEntry = {
+      job: name,
+      run: async (_config, deps: SyncPassDeps) => {
+        world.log.push(`start ${name}`);
+        world.budgets.set(name, deps.budgetMs ?? Number.NaN);
+        world.running.add(name);
+        world.peak.n = Math.max(world.peak.n, world.running.size);
+        await gate;
+        world.running.delete(name);
+        world.log.push(`end ${name}`);
+        if (opts.fail === true) throw new Error(`${name} failed`);
+        return ok;
+      },
+      ...(opts.after === undefined ? {} : { after: opts.after }),
+    };
+    return { entry, release: () => release() };
+  }
+  const newWorld = () => ({
+    log: [] as string[],
+    running: new Set<string>(),
+    peak: { n: 0 },
+    budgets: new Map<string, number>(),
+  });
+  const limited = (jobs: string[], limit: number, startGapMs = 0): ParallelPacing => ({
+    startGapMs,
+    limit,
+    limitedJobs: new Set(jobs),
+  });
+
+  it('is off unless asked: every pass starts at once and nothing sleeps', async () => {
+    const w = newWorld();
+    const a = tracked('a', w, { held: true });
+    const b = tracked('b', w, { held: true });
+    const c = tracked('c', w, { held: true });
+    const sleep = vi.fn(() => Promise.resolve());
+    const run = runFullSyncPassParallel(
+      config,
+      { wl: fakeWl(), db: fakeDb(), now: () => 0, sleep, budgetMs: 100 },
+      [[a.entry, b.entry, c.entry]],
+    );
+    await flush();
+    expect(w.peak.n).toBe(3);
+    a.release();
+    b.release();
+    c.release();
+    await run;
+    expect(sleep).not.toHaveBeenCalled();
+    // Every pass keeps the full budget, as before.
+    expect([...w.budgets.values()]).toEqual([100, 100, 100]);
+  });
+
+  it('NO_PACING passed explicitly is the same as no pacing', async () => {
+    const w = newWorld();
+    const sleep = vi.fn(() => Promise.resolve());
+    await runFullSyncPassParallel(
+      config,
+      { wl: fakeWl(), db: fakeDb(), now: () => 0, sleep },
+      [[tracked('a', w).entry, tracked('b', w).entry]],
+      NO_PACING,
+    );
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('spaces starts by the gap, in listed order, one gap between each pair', async () => {
+    const w = newWorld();
+    const sleep = vi.fn(() => Promise.resolve());
+    await runFullSyncPassParallel(
+      config,
+      { wl: fakeWl(), db: fakeDb(), now: () => 0, sleep },
+      [[tracked('a', w).entry, tracked('b', w).entry, tracked('c', w).entry]],
+      limited([], Number.POSITIVE_INFINITY, 2_000),
+    );
+    expect(sleep.mock.calls).toEqual([[2_000], [2_000]]);
+    expect(w.log.filter((l) => l.startsWith('start'))).toEqual(['start a', 'start b', 'start c']);
+  });
+
+  it('never runs more limited passes at once than the limit, and runs every one', async () => {
+    const w = newWorld();
+    const passes = ['p1', 'p2', 'p3', 'p4', 'p5'].map((n) => tracked(n, w, { held: true }));
+    const free = tracked('free', w, { held: true });
+    const run = runFullSyncPassParallel(
+      config,
+      { wl: fakeWl(), db: fakeDb(), now: () => 0 },
+      [[...passes.map((p) => p.entry), free.entry]],
+      limited(['p1', 'p2', 'p3', 'p4', 'p5'], 2),
+    );
+    await flush();
+    // Two limited and the unlimited one; the other three wait their turn.
+    expect([...w.log].sort()).toEqual(['start free', 'start p1', 'start p2']);
+    for (const p of passes) {
+      p.release();
+      await flush();
+    }
+    free.release();
+    const summary = await run;
+    const limitedPeak = Math.max(
+      ...w.log.map((_, i) => {
+        const upTo = w.log.slice(0, i + 1);
+        return ['p1', 'p2', 'p3', 'p4', 'p5'].filter(
+          (n) => upTo.includes(`start ${n}`) && !upTo.includes(`end ${n}`),
+        ).length;
+      }),
+    );
+    expect(limitedPeak).toBe(2);
+    expect(summary.passes.map((p) => p.job)).toEqual(['p1', 'p2', 'p3', 'p4', 'p5', 'free']);
+    expect(summary.passes.every((p) => p.summary?.state === 'ok')).toBe(true);
+  });
+
+  // A failed pass must hand its turn on, or the run would hang for ever.
+  it('a limited pass that FAILS still releases its turn', async () => {
+    const w = newWorld();
+    const summary = await runFullSyncPassParallel(
+      config,
+      { wl: fakeWl(), db: fakeDb(), now: () => 0 },
+      [[tracked('bad', w, { fail: true }).entry, tracked('next', w).entry]],
+      limited(['bad', 'next'], 1),
+    );
+    expect(summary.passes.find((p) => p.job === 'bad')?.summary?.state).toBe('failed');
+    expect(summary.passes.find((p) => p.job === 'next')?.summary?.state).toBe('ok');
+  });
+
+  it('keeps every `after` wait: a waiting pass still starts only after what it reads', async () => {
+    const w = newWorld();
+    const att = tracked('attendance_sync', w, { held: true });
+    const run = runFullSyncPassParallel(
+      config,
+      { wl: fakeWl(), db: fakeDb(), now: () => 0, sleep: () => Promise.resolve() },
+      [
+        [
+          att.entry,
+          tracked('member_group_sync', w).entry,
+          tracked('lesson_signoff_sync', w, { after: ['attendance_sync', 'member_group_sync'] })
+            .entry,
+        ],
+      ],
+      limited(['attendance_sync'], 1, 2_000),
+    );
+    await flush();
+    expect(w.log).not.toContain('start lesson_signoff_sync');
+    att.release();
+    await run;
+    expect(w.log.indexOf('start lesson_signoff_sync')).toBeGreaterThan(
+      w.log.indexOf('end attendance_sync'),
+    );
+  });
+
+  // Pacing must not make a run longer than an unpaced one could be.
+  it('a limited pass that waited gets only what is left of the run budget; others keep theirs', async () => {
+    const w = newWorld();
+    let clock = 0;
+    const first = tracked('first', w, { held: true });
+    const run = runFullSyncPassParallel(
+      config,
+      { wl: fakeWl(), db: fakeDb(), now: () => clock, budgetMs: 100 },
+      [[first.entry, tracked('second', w).entry, tracked('other', w).entry]],
+      limited(['first', 'second'], 1),
+    );
+    await flush();
+    clock = 30;
+    first.release();
+    await run;
+    expect(w.budgets.get('first')).toBe(100);
+    expect(w.budgets.get('second')).toBe(70);
+    expect(w.budgets.get('other')).toBe(100);
+  });
+
+  it('a limited pass starting past the deadline gets a budget of 0, never negative', async () => {
+    const w = newWorld();
+    let clock = 0;
+    const first = tracked('first', w, { held: true });
+    const run = runFullSyncPassParallel(
+      config,
+      { wl: fakeWl(), db: fakeDb(), now: () => clock, budgetMs: 100 },
+      [[first.entry, tracked('late', w).entry]],
+      limited(['first', 'late'], 1),
+    );
+    await flush();
+    clock = 250;
+    first.release();
+    await run;
+    expect(w.budgets.get('late')).toBe(0);
+  });
+
+  it('the scheduled pacing: 2 s apart, three of the five queue-heavy passes at once', () => {
+    expect(SCHEDULED_PACING.startGapMs).toBe(2_000);
+    expect(SCHEDULED_PACING.limit).toBe(3);
+    expect([...SCHEDULED_PACING.limitedJobs].sort()).toEqual([
+      'attendance_sync',
+      'client_session_sync',
+      'profile_sync',
+      'purchase_element_sync',
+      'purchase_sync',
+    ]);
+    // Every limited job is a real pass of the scheduled run, and none of them
+    // waits on another: a limit on a waiting pass could hold a turn while blocked.
+    const entries = FULL_SYNC_WAVES.flat();
+    for (const job of SCHEDULED_PACING.limitedJobs) {
+      const entry = entries.find((e) => e.job === job);
+      expect(entry, job).toBeDefined();
+      expect(entry?.after, job).toBeUndefined();
+    }
   });
 });

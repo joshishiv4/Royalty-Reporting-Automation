@@ -1,7 +1,7 @@
 # Status and plan
 
-Last updated **16 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
+Last updated **17 Dec 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 17 Dec update covers the sync-reliability entry under "In progress" only. The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
 the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
@@ -34,6 +34,47 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 number — the thing the project is named for — has not been written. See "Not
 started" below.
 
+
+### The scheduled sync failed 9 runs in 12, 11-17 Dec 2026 - fixes written, not deployed, maintenance not done
+
+Every failure in Actions runs #332-#343 (except #336, #341, #342, all green) was the database timing out:
+`57014` (statement timeout, ~8 s) or the client's 30 s - never WellnessLiving, auth or the code. The
+`[table=…]` named in `sync_run.error` was `sync_queue`, `purchase` (receipt_sync), `attendance`
+(lesson_signoff_sync, and the report through it) or `session` (attendance_sync).
+
+Causes, measured read-only on 17 Dec:
+- **All 24 passes started in the same second** (one wave). Most failures landed in a run's first
+  0.1-5 minutes - the seeds colliding - and the rest on `sync_queue` with several passes claiming at once.
+- **Four slow reads even on an idle database:** the receipt seed (4.6 s, offset, no index), the session
+  seed (offset, up to 2.8 s a page deep in 50,054 rows), the sign-off candidates (2.3 s, no index), and
+  `sync_queue` reads under write churn. Together they crossed the timeout.
+- **The schedule barely ran:** `0 * * * *` started a run only every 8-20 hours (GitHub delays and drops
+  schedules at :00), so each run carried a bigger backlog.
+
+Written (branch `features/sync-reliability`):
+- `0091`: two partial indexes - unpriced purchases, attended visits. Indexes only; reversible.
+- Receipt seed and session seed page **by key**, not offset (`sessionKeysByKey`, on the primary key; one
+  `order=` where there were two). Compared against the old reads on the dev database: purchase 90 = 90,
+  session 50,054 = 50,054, nothing missing, nothing extra; the slowest session page 359 ms against 1,125.
+- `enqueue()`'s two dedupe reads (active targets; the 24-hour fresh-done window, 28,737 session_attendance
+  rows on 17 Dec) page **by key** too, through one shared `afterRowFilter` ("after this row", plus a lower
+  bound on the leading column so the index can seek). Fresh-done compared on the dev database: 28,737 =
+  28,737, nothing missing or extra; slowest page 589 ms against 1,232 by offset, every page 548-589 ms.
+- `runFullSyncPassParallel` takes a `ParallelPacing`; the CLI's `sync:full-parallel` passes
+  `SCHEDULED_PACING` (starts 2 s apart; at most 3 of purchase, profile, client_session, purchase_element,
+  attendance at once; a pass that waited is held to the run's remaining budget). Default `NO_PACING` is
+  today's behaviour, unchanged. Every `after` wait is kept; the job list is untouched.
+- `sync.yml`: `17 * * * *` - hourly at :17, off GitHub's :00 peak and clear of queue-prune (:50). Every
+  2 hours was proposed and refused: three jobs resume a WL report across runs, and its 3-hour handle
+  needs the schedule to fire three times inside it (`tests/report-handle-ttl.test.ts` failed on it).
+
+**No frontend change, no API change, no change to sign-off behaviour.**
+
+**Not done, in order (RUNBOOK §8h):** with `sync` and `queue-prune` disabled and no run in progress -
+the bloat check, `vacuum (full, analyze) public.sync_queue;` (locks the table for minutes), `0091`.
+`0074` is ALREADY APPLIED - confirmed 17 Dec 2026 in the SQL editor: `pg_class.reloptions` for sync_queue holds
+all four of its autovacuum settings (2000 / 0.02 / 2000 / 0.02). Do not run it again. Then re-enable both workflows and run `sync` once by hand. Then merge this branch to `dev`
+and `main` - the schedule change only takes effect from `main`.
 
 ### The approvals queue is read a page at a time, 16 Dec 2026 - written, not deployed, portal half on its own branch
 
