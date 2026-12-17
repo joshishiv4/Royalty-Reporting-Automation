@@ -17,7 +17,12 @@ import { createLogger } from '../logging/logger.js';
 import { credentialValues, describeConfig, redact } from '../logging/redact.js';
 import { MissingSecretsError, SecretsProviderError } from '../secrets/types.js';
 import { checkAll } from '../health/index.js';
-import { runFullSyncPassParallel, runHistoricalScheduleSyncPass } from '../sync/pass.js';
+import {
+  FULL_SYNC_WAVES,
+  runFullSyncPassParallel,
+  runHistoricalScheduleSyncPass,
+  SCHEDULED_PACING,
+} from '../sync/pass.js';
 import { setWindowOverride } from '../sync/job-state.js';
 import { readWindowRequest } from '../sync/visit-window.js';
 import { runWellnessSync } from '../wl/sync.js';
@@ -161,7 +166,10 @@ async function main(argv: readonly string[]): Promise<number> {
 
     case 'sync:full-parallel': {
       logger.info('parallel full sync starting', { env: config.env });
-      const summary = await runFullSyncPassParallel(config);
+      // Paced (17 Dec 2026): starts spread out and at most three queue-heavy
+      // passes at once, because all 24 starting in one second is what timed
+      // the database out. See ParallelPacing.
+      const summary = await runFullSyncPassParallel(config, {}, FULL_SYNC_WAVES, SCHEDULED_PACING);
       logger.info('parallel full sync finished', {
         runId: summary.runId,
         state: summary.state,

@@ -77,6 +77,7 @@ import { writeMembership } from './memberships.js';
 import { writePromotionList } from './promotions.js';
 import { writePurchaseList } from './purchases.js';
 import {
+  afterRowFilter,
   enqueue,
   type FailureInfo,
   type Outcome,
@@ -788,16 +789,27 @@ export function runReceiptSyncPass(
       // with nothing left to do while the pricing coverage stalled at ~30%.
       // Loop until a short page returns so the full unpriced list is seeded
       // no matter how deep it gets.
+      //
+      // KEYSET, NOT OFFSET (16 Dec 2026). Each page starts AFTER the last
+      // k_purchase of the one before, so it is a walk of
+      // purchase_unpriced_idx (0091) from a known key. An offset page makes
+      // Postgres find and throw away every row before it, so page n costs n
+      // pages - and with no index at all the first page alone took 4.9 s on an
+      // idle database, and crossed the statement timeout (57014) inside a
+      // scheduled run, failing the hourly sync on 14 and 16 Dec.
       const PAGE = 1000;
       const unpriced: Array<{ k_purchase: string }> = [];
-      for (let offset = 0; ; offset += PAGE) {
-        const page = await db.select<{ k_purchase: string }>(
+      for (let after: string | null = null; ;) {
+        const page: Array<{ k_purchase: string }> = await db.select<{ k_purchase: string }>(
           'purchase',
-          `k_business=eq.${kBusiness}&m_total=is.null&order=k_purchase.asc` +
-            `&limit=${PAGE}&offset=${offset}&select=k_purchase`,
+          `k_business=eq.${kBusiness}&m_total=is.null` +
+            (after === null ? '' : `&k_purchase=gt.${encodeURIComponent(after)}`) +
+            `&order=k_purchase.asc&limit=${PAGE}&select=k_purchase`,
         );
         unpriced.push(...page);
-        if (page.length < PAGE) break;
+        const last = page[page.length - 1];
+        if (page.length < PAGE || last === undefined) break;
+        after = last.k_purchase;
       }
       await enqueue(
         db,
@@ -1863,6 +1875,49 @@ export function runScheduleSyncPass(
  * is currently the ONLY route to people outside the staff list. It does not
  * enumerate them - it finds the ones who booked a class we can see.
  */
+/** How many session keys one read of attendance_sync's seed returns. */
+const SESSION_KEY_PAGE = 1000;
+
+/**
+ * Every session of the business, as the keys attendance_sync queues: one page
+ * at a time, each starting AFTER the last (k_period, dt_start_utc) of the one
+ * before - the table's primary key, so no row can repeat or be skipped.
+ *
+ * KEYSET, NOT OFFSET (17 Dec 2026). This was `selectAll`, which pages by
+ * offset: page n made Postgres find and discard every row before it, 2.8 s at
+ * offset 45,000 on an idle database. Inside a scheduled run, with every other
+ * pass starting at the same moment, it crossed the statement timeout (57014,
+ * `[table=session]`, runs #335 and #343). Each page is now a walk of the primary
+ * key from a known row. The query also sent two `order=` parameters; it sends
+ * one. Measured against the dev database: 50,054 keys either way, none missing,
+ * none extra.
+ */
+export async function sessionKeysByKey(
+  db: SupabaseClient,
+  kBusiness: string,
+): Promise<Array<{ k_period: string; dt_start_utc: string }>> {
+  const out: Array<{ k_period: string; dt_start_utc: string }> = [];
+  for (let last: { k_period: string; dt_start_utc: string } | null = null; ;) {
+    const after =
+      last === null
+        ? ''
+        : afterRowFilter(['k_period', 'dt_start_utc'], [last.k_period, last.dt_start_utc]);
+    const page: Array<{ k_period: string; dt_start_utc: string }> = await db.select<{
+      k_period: string;
+      dt_start_utc: string;
+    }>(
+      'session',
+      `k_business=eq.${kBusiness}${after}` +
+        `&order=k_period.asc,dt_start_utc.asc&limit=${String(SESSION_KEY_PAGE)}` +
+        `&select=k_period,dt_start_utc`,
+    );
+    out.push(...page);
+    const tail = page[page.length - 1];
+    if (page.length < SESSION_KEY_PAGE || tail === undefined) return out;
+    last = tail;
+  }
+}
+
 export function runAttendanceSyncPass(
   config: AppConfig,
   deps: SyncPassDeps = {},
@@ -1895,14 +1950,7 @@ export function runAttendanceSyncPass(
       // and their only outcome source was page/element, which is read once when a
       // visit is still upcoming and therefore records BOOK forever. That is why
       // the table holds 4,425 BOOK against 3 ATTEND.
-      const sessions = await db.selectAll<{
-        k_period: string;
-        dt_start_utc: string;
-      }>(
-        'session',
-        `k_business=eq.${kBusiness}` +
-          `&order=k_period.asc&order=dt_start_utc.asc&select=k_period,dt_start_utc`,
-      );
+      const sessions = await sessionKeysByKey(db, kBusiness);
       await enqueue(
         db,
         sessions.map((s) => ({
@@ -3224,6 +3272,57 @@ async function closeRun(
 
 /** How many of THIS job's items are claimable now - the measure of "work left". */
 /**
+ * How a parallel run spaces its passes out. OPT-IN: the runner's default is
+ * NO_PACING - every pass at once, exactly as before - and only the scheduled
+ * `sync:full-parallel` asks for SCHEDULED_PACING.
+ *
+ * WHY IT EXISTS (17 Dec 2026). Nine of twelve scheduled runs between 11 and 17
+ * Dec failed, every one on a database timeout (57014, or the client's 30 s),
+ * never on WellnessLiving or the code. All 24 passes started in the same
+ * second; most failures landed in the first 0.1-5 minutes, the seeds' paged
+ * reads and enqueues colliding, and the rest on sync_queue while several
+ * passes claimed and settled at once. Queries of 2-4 s alone crossed the
+ * ~8 s statement timeout together.
+ */
+export interface ParallelPacing {
+  /** Wait between one pass starting and the next, in listed order. 0 = none. */
+  readonly startGapMs: number;
+  /** Most passes from `limitedJobs` running at the same moment. */
+  readonly limit: number;
+  /**
+   * The passes that work sync_queue hardest. A limited pass that waited for
+   * its turn is given only what is left of the run's budget once it starts, so
+   * pacing can never make a run last longer than an unpaced one could.
+   */
+  readonly limitedJobs: ReadonlySet<string>;
+}
+
+export const NO_PACING: ParallelPacing = {
+  startGapMs: 0,
+  limit: Number.POSITIVE_INFINITY,
+  limitedJobs: new Set(),
+};
+
+/**
+ * The scheduled run's pacing. 2 s apart spreads the 24 starts over under a
+ * minute. The limited five are the queue-heavy passes (medians 9-17 Dec:
+ * attendance 55 min, purchase 7.8, purchase_element 5.1, profile 1.8,
+ * client_session 0.3), so with three at a time attendance runs beside the
+ * short ones and the short ones clear in minutes.
+ */
+export const SCHEDULED_PACING: ParallelPacing = {
+  startGapMs: 2_000,
+  limit: 3,
+  limitedJobs: new Set([
+    'purchase_sync',
+    'profile_sync',
+    'client_session_sync',
+    'purchase_element_sync',
+    'attendance_sync',
+  ]),
+};
+
+/**
  * Runs every sync pass IN PARALLEL WITHIN DEPENDENCY WAVES.
  *
  * The sequential runFullSyncPass is the daily cron's shape - safe, bounded to
@@ -3258,10 +3357,37 @@ export async function runFullSyncPassParallel(
   deps: SyncPassDeps = {},
   /** The pass list; tests pass their own to exercise the `after` waits. */
   waves: ReadonlyArray<ReadonlyArray<WaveEntry>> = FULL_SYNC_WAVES,
+  /** How the passes are spaced out; none unless asked (see ParallelPacing). */
+  pacing: ParallelPacing = NO_PACING,
 ): Promise<FullSyncSummary> {
   const now = deps.now ?? (() => Date.now());
   const passBudgetMs = deps.budgetMs ?? DEFAULT_PARALLEL_PASS_BUDGET_MS;
   const startedAt = now();
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+
+  // Start slots: each pass that asks for one starts `startGapMs` after the
+  // previous one did. The first goes at once.
+  let lastStart: Promise<void> | null = null;
+  const startSlot = (): Promise<void> => {
+    const mine: Promise<void> =
+      lastStart === null ? Promise.resolve() : lastStart.then(() => sleep(pacing.startGapMs));
+    lastStart = mine;
+    return mine;
+  };
+  // Permits for the limited passes, granted in the order they are asked for.
+  let limitedRunning = 0;
+  const waitingForPermit: Array<() => void> = [];
+  const acquirePermit = async (): Promise<void> => {
+    if (limitedRunning >= pacing.limit) {
+      await new Promise<void>((resolve) => waitingForPermit.push(resolve));
+    }
+    limitedRunning += 1;
+  };
+  const releasePermit = (): void => {
+    limitedRunning -= 1;
+    waitingForPermit.shift()?.();
+  };
+  const paced = pacing.startGapMs > 0 || pacing.limitedJobs.size > 0;
 
   const db = deps.db ?? new SupabaseClient(config.supabase);
   const tokens = new WlTokenClient(config.wl, { env: config.env });
@@ -3273,7 +3399,7 @@ export async function runFullSyncPassParallel(
     // RESOLVES (a throw becomes a 'failed' result), so a waiting pass starts
     // after a failed one too - it reads whatever was stored.
     const started = new Map<string, Promise<FullSyncPassResult>>();
-    const startPass = ({ job, run }: WaveEntry): Promise<FullSyncPassResult> => {
+    const runPass = ({ job, run }: WaveEntry, budgetMs: number): Promise<FullSyncPassResult> => {
       // Every pass in this wave gets its own WlClient (distinct runId, shared
       // token cache). An injected wl (tests) is reused: a fake client has no
       // sync_run constraint to collide with.
@@ -3285,7 +3411,7 @@ export async function runFullSyncPassParallel(
           timeoutMs: config.runtime.httpTimeoutMs,
           now,
         });
-      return run(config, { ...deps, wl, db, budgetMs: passBudgetMs, now })
+      return run(config, { ...deps, wl, db, budgetMs, now })
         .then((summary): FullSyncPassResult => ({ job, ran: true, summary }))
         .catch((error: unknown): FullSyncPassResult => ({
           job,
@@ -3301,6 +3427,25 @@ export async function runFullSyncPassParallel(
             error: error instanceof Error ? error.message : String(error),
           },
         }));
+    };
+    // Unpaced, a pass starts at once with the full budget - today's behaviour,
+    // unchanged. Paced, a limited pass first waits for a permit and is then
+    // held to the run's deadline; every paced pass takes a start slot.
+    const startPass = (entry: WaveEntry): Promise<FullSyncPassResult> => {
+      if (!paced) return runPass(entry, passBudgetMs);
+      const limited = pacing.limitedJobs.has(entry.job);
+      return (async () => {
+        if (limited) await acquirePermit();
+        try {
+          await startSlot();
+          const budgetMs = limited
+            ? Math.max(0, Math.min(passBudgetMs, startedAt + passBudgetMs - now()))
+            : passBudgetMs;
+          return await runPass(entry, budgetMs);
+        } finally {
+          if (limited) releasePermit();
+        }
+      })();
     };
     for (const entry of wave) {
       const waits = (entry.after ?? []).map((name) => {

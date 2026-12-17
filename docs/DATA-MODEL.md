@@ -1720,6 +1720,15 @@ runs **hourly at :50** instead of daily, because the daily run had failed on 18,
   `sync_run` (`ok`/`partial`/`failed`) and exits 1 on failure; the alert sweep
   mails failed runs.
 
+**Two reads beside the queue needed indexes (`0091`, 16 Dec 2026).** `receipt_sync`
+seeds from `purchase where k_business = ? and m_total is null order by k_purchase`, and
+`lesson_signoff_sync` from `attendance where k_business = ? and id_visit = '3' and
+dt_start_utc >= ?`. Neither shape was indexed; the first took 4.9 s on an idle database
+for a 24,024-row table, and both crossed the statement timeout inside scheduled runs.
+`0091` adds a partial index for each — on the unpriced purchases (a set that shrinks as
+receipts are priced) and on the attended visits — and the receipt seed now pages by
+key (`k_purchase > last`) instead of by offset, so every page is one index walk.
+
 **Bounded is not fast: the table was bloated (`0074`, 27 Nov 2026).** The prune
 worked - 713,690 rows to ~172,000 in a day - and the sync still failed:
 `attendance_sync`, 26 Nov 23:39 UTC, `57014` inside `enqueue_sync_items`, the same
