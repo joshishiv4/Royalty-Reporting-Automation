@@ -49,8 +49,18 @@ which no parent received a form and no channel said so. The counts that morning:
 | `skipped/no-parent` | 23 |
 | `skipped/multiple-fi` | 3 |
 
-The cause was the hourly sync being switched off by hand. The reason nobody knew is
-the interesting part, and it is a gap in the reporting rather than a bug: the
+**The cause was NOT the hourly sync, as first assumed.** Checked rather than
+guessed, 18 Dec: all 259 are `approved_at is null` - every one is an **approval-gate
+hold** waiting for a human on the approvals page, which is `SIGNOFF_REQUIRE_APPROVAL`
+working exactly as designed. Zero are approved-but-unsent. The backlog is unworked
+queue, not broken machinery, and the first draft of the digest reported it as
+"nothing has tried to send these, the hourly sync is probably not running" - a
+working system described as a broken one. That is the same class of wrong answer the
+digest exists to prevent, so `awaiting-approval` is now an outcome of its own and
+deliberately does NOT put "need attention" on the subject line.
+
+The reason nobody knew is the part worth keeping, and it is a gap in the reporting
+rather than a bug: the
 watchdog reports jobs overdue against their declared cadence and the parked backlog,
 and the dead-letter digest reports failures whose retries are spent. **Neither asks
 whether a form was sent for each of today's lessons**, so a system that had simply
@@ -71,6 +81,12 @@ reason - and `lesson_signoff.k_visit` is unique, so the digest joins `sync_queue
 `target_key` and reports `failed`, `retrying` and `not-sent` as three outcomes. No
 column was added: one fact in two places is the drift `0085` documents.
 
+**And a fourth: `awaiting-approval`**, read from `approved_at` together with
+`SIGNOFF_REQUIRE_APPROVAL`, because the flag changes what a `pending` row means. The
+gate is asked before the queue: `processLessonSignoff` returns `awaiting-approval`
+from inside the queue item, so the item completes successfully without sending
+anything, and reading the queue first would call that a clean send.
+
 **Attendance is read separately, and honestly.** "Lessons received from WL" comes
 from `attendance`, not from `lesson_signoff`, so a lesson the sync dropped - which
 creates no row at all - still appears. Students outside the eligible group are
@@ -78,11 +94,13 @@ counted apart, since no sign-off is expected for them and reporting the raw
 difference would cry wolf daily. A read that fails prints "not available" rather
 than substituting the sign-off count.
 
-Proved by mutation, five of them, each confirmed red then restored: report a dead
+Proved by mutation, eight of them, each confirmed red then restored: report a dead
 queue item as retrying; collapse every `pending` lesson into "not sent"; substitute
 the lesson count for an unavailable attendance figure; settle the timezone offset
 once instead of twice (caught by Auckland, 27 Sep 2026, where one pass lands an hour
-out); drop the signed short-circuit so a dead filing item hides a signature.
+out); drop the signed short-circuit so a dead filing item hides a signature; drop the
+approval-gate branch; ignore the gate flag so an unapproved row reads as held even
+with the gate off; count approval holds as problems on the subject line.
 
 **NOT DEPLOYED, and deliberately inert until it is turned on.** `SIGNOFF_DIGEST_TO`
 is unset everywhere, so the command runs green and sends nothing. Before setting it:

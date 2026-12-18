@@ -51,6 +51,8 @@ export interface DigestLesson {
   readonly skip_reason: string | null;
   readonly sent_at: string | null;
   readonly reminder_count: number;
+  /** Null while an admin has not released it. See `requireApproval`. */
+  readonly approved_at: string | null;
   readonly queue: DigestQueueState | null;
 }
 
@@ -79,6 +81,16 @@ export interface DigestDay {
   readonly day: string;
   readonly attendance: DigestAttendance;
   readonly lessons: readonly DigestLesson[];
+  /**
+   * Whether the admin approval gate is on (`SIGNOFF_REQUIRE_APPROVAL`).
+   *
+   * IT CHANGES WHAT A `pending` ROW MEANS, which is why the digest has to be
+   * told. With the gate ON, a pending row with no `approved_at` is waiting for a
+   * human in the portal and nothing is wrong. With it OFF, the same row means
+   * nothing tried to send it. Reported the wrong way round, an admin either
+   * hunts a fault that does not exist or never learns the queue needs working.
+   */
+  readonly requireApproval: boolean;
 }
 
 export interface SignoffDigest {
@@ -99,31 +111,52 @@ export interface DigestCounts {
   readonly retrying: number;
   /** Never attempted: no queue row, no send. */
   readonly notSent: number;
+  /** Held by the admin approval gate, waiting for a human in the portal. */
+  readonly awaitingApproval: number;
   readonly eligibleWithoutRow: number;
 }
 
 /**
  * What became of one lesson.
  *
- * THE THREE WAYS A FORM DOES NOT REACH A PARENT are deliberately distinct
- * outcomes rather than one "not sent" bucket, because they need three different
- * responses: `failed` needs a human, `retrying` needs patience, and `not-sent`
- * means nothing has tried yet - which on a day when the sync is switched off is
- * every lesson, and is exactly the state that went unreported for fifteen days.
+ * THE FOUR WAYS A FORM DOES NOT REACH A PARENT are deliberately distinct
+ * outcomes rather than one "not sent" bucket, because they need four different
+ * responses: `awaiting-approval` needs an admin in the portal, `failed` needs
+ * an engineer, `retrying` needs patience, and `not-sent` means nothing has
+ * tried at all - which on a day when the sync is switched off is every lesson.
+ *
+ * `awaiting-approval` WAS THE FIRST VERSION'S BUG. Every pending row read as
+ * "nothing has tried to send this, the sync is probably not running", and on 18
+ * Dec 2026 all 259 of them were in fact approved-gate holds waiting for a human
+ * in the portal - a working system reported as a broken one. The gate is the
+ * commonest reason a form has not gone out, so it is the one that must not be
+ * guessed.
  */
 export type LessonOutcome =
-  'signed' | 'awaiting-signature' | 'held' | 'failed' | 'retrying' | 'not-sent';
+  | 'signed'
+  | 'awaiting-signature'
+  | 'held'
+  | 'awaiting-approval'
+  | 'failed'
+  | 'retrying'
+  | 'not-sent';
 
 /**
  * A queue row in `dead` has spent its retry ladder: it will not be tried again
  * without a human. Any other state with at least one attempt behind it is still
  * on the ladder.
+ *
+ * THE GATE IS ASKED BEFORE THE QUEUE, because a lesson can be both queued and
+ * unapproved: `processLessonSignoff` returns `awaiting-approval` from inside the
+ * queue item (lesson-signoff.ts), so the item completes successfully without
+ * sending anything. Reading the queue first would call that a clean send.
  */
-export function outcomeOf(lesson: DigestLesson): LessonOutcome {
+export function outcomeOf(lesson: DigestLesson, requireApproval: boolean): LessonOutcome {
   if (lesson.status === 'signed') return 'signed';
   if (lesson.status === 'skipped') return 'held';
   if (lesson.status === 'sent') return 'awaiting-signature';
-  // status is 'pending' from here: the row says nothing about why.
+  // status is 'pending' from here: the row alone says nothing about why.
+  if (requireApproval && lesson.approved_at === null) return 'awaiting-approval';
   if (lesson.queue === null) return 'not-sent';
   if (lesson.queue.state === 'dead') return 'failed';
   if (lesson.queue.attempt_count > 0) return 'retrying';
@@ -187,7 +220,7 @@ function heldSection(held: readonly DigestLesson[]): string[] {
 export function buildSignoffDigest(day: DigestDay): SignoffDigest {
   const by = new Map<LessonOutcome, DigestLesson[]>();
   for (const lesson of day.lessons) {
-    const outcome = outcomeOf(lesson);
+    const outcome = outcomeOf(lesson, day.requireApproval);
     const list = by.get(outcome);
     if (list === undefined) by.set(outcome, [lesson]);
     else list.push(lesson);
@@ -201,6 +234,7 @@ export function buildSignoffDigest(day: DigestDay): SignoffDigest {
     failed: of('failed').length,
     retrying: of('retrying').length,
     notSent: of('not-sent').length,
+    awaitingApproval: of('awaiting-approval').length,
     eligibleWithoutRow: day.attendance.eligibleWithoutRow.length,
   };
 
@@ -209,11 +243,18 @@ export function buildSignoffDigest(day: DigestDay): SignoffDigest {
     counts.eligibleWithoutRow === 0 &&
     (day.attendance.received ?? 0) === 0;
 
+  // APPROVAL HOLDS ARE NOT PROBLEMS. They are the gate doing its job, and while
+  // it is on they are the commonest state a lesson is in - counting them here
+  // would put "need attention" on the subject line of every single day until the
+  // reader stopped seeing it. They still get their own section in the body, and
+  // the queue is still work somebody has to do.
   const problems = counts.failed + counts.notSent + counts.eligibleWithoutRow;
   const subject =
     problems > 0
       ? `Sign-offs ${day.day}: ${String(problems)} need attention`
-      : `Sign-offs ${day.day}: all clear`;
+      : counts.awaitingApproval > 0
+        ? `Sign-offs ${day.day}: ${String(counts.awaitingApproval)} waiting for approval`
+        : `Sign-offs ${day.day}: all clear`;
 
   const lines: string[] = [`Lesson sign-offs for ${day.day} (studio time).`, ''];
 
@@ -235,6 +276,7 @@ export function buildSignoffDigest(day: DigestDay): SignoffDigest {
   lines.push(`Held: ${String(counts.held)}`);
   lines.push(`Could not be sent: ${String(counts.failed)}`);
   lines.push(`Still being retried: ${String(counts.retrying)}`);
+  lines.push(`Waiting for approval: ${String(counts.awaitingApproval)}`);
   lines.push(`Not sent yet: ${String(counts.notSent)}`);
   lines.push('');
 
@@ -246,6 +288,21 @@ export function buildSignoffDigest(day: DigestDay): SignoffDigest {
         'someone looking at them.',
     );
     for (const lesson of of('failed')) lines.push(lessonLine(lesson));
+    lines.push('');
+  }
+
+  if (counts.awaitingApproval > 0) {
+    lines.push(`WAITING FOR APPROVAL (${String(counts.awaitingApproval)})`);
+    lines.push('');
+    lines.push(
+      'These are held until somebody approves them on the approvals page. ' +
+        'Nothing is wrong - but no parent receives a form until they are ' +
+        'released, and reminders only start once the first email has gone.',
+    );
+    for (const lesson of of('awaiting-approval').slice(0, 20)) lines.push(lessonLine(lesson));
+    if (counts.awaitingApproval > 20) {
+      lines.push(`  ... and ${String(counts.awaitingApproval - 20)} more`);
+    }
     lines.push('');
   }
 

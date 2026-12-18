@@ -81,6 +81,7 @@ export function localDayWindowUtc(
 }
 
 interface LessonRow {
+  readonly approved_at: string | null;
   readonly k_visit: string;
   readonly student_name: string | null;
   readonly dtl_start_local: string;
@@ -147,7 +148,7 @@ export async function notifySignoffDigest(
     'lesson_signoff',
     `k_business=eq.${kBusiness}&dtl_start_local=gte.${day}%2000:00:00` +
       `&dtl_start_local=lt.${nextDay}%2000:00:00` +
-      '&select=k_visit,student_name,dtl_start_local,fi_title,status,skip_reason,sent_at,reminder_count' +
+      '&select=k_visit,student_name,dtl_start_local,fi_title,status,skip_reason,sent_at,reminder_count,approved_at' +
       '&order=dtl_start_local.asc&limit=500',
   );
 
@@ -186,6 +187,7 @@ export async function notifySignoffDigest(
       skip_reason: r.skip_reason,
       sent_at: r.sent_at,
       reminder_count: r.reminder_count,
+      approved_at: r.approved_at,
       queue,
     };
   });
@@ -196,7 +198,12 @@ export async function notifySignoffDigest(
     haveVisits: new Set(visits),
   });
 
-  const digest = buildSignoffDigest({ day, attendance, lessons });
+  const digest = buildSignoffDigest({
+    day,
+    attendance,
+    lessons,
+    requireApproval: signoff.requireApproval,
+  });
 
   if (to === null || mailbox.host === null) {
     return {

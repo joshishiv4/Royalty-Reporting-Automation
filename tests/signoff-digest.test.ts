@@ -23,6 +23,7 @@ function lesson(over: Partial<DigestLesson> = {}): DigestLesson {
     skip_reason: null,
     sent_at: null,
     reminder_count: 0,
+    approved_at: '2026-12-17T09:00:00Z',
     queue: null,
     ...over,
   };
@@ -33,6 +34,7 @@ function day(over: Partial<DigestDay> = {}): DigestDay {
     day: '2026-12-17',
     attendance: NO_ATTENDANCE,
     lessons: [],
+    requireApproval: false,
     ...over,
   };
 }
@@ -48,7 +50,7 @@ function day(over: Partial<DigestDay> = {}): DigestDay {
 describe('a send that failed is not a send that never happened', () => {
   it('calls a lesson whose queue row died FAILED, not not-sent', () => {
     const row = lesson({ queue: { state: 'dead', attempt_count: 3 } });
-    expect(outcomeOf(row)).toBe('failed');
+    expect(outcomeOf(row, false)).toBe('failed');
 
     const digest = buildSignoffDigest(day({ lessons: [row] }));
     expect(digest.counts.failed).toBe(1);
@@ -59,7 +61,7 @@ describe('a send that failed is not a send that never happened', () => {
 
   it('calls a lesson still on the retry ladder RETRYING', () => {
     const row = lesson({ queue: { state: 'pending', attempt_count: 1 } });
-    expect(outcomeOf(row)).toBe('retrying');
+    expect(outcomeOf(row, false)).toBe('retrying');
 
     const digest = buildSignoffDigest(day({ lessons: [row] }));
     expect(digest.counts.retrying).toBe(1);
@@ -69,7 +71,7 @@ describe('a send that failed is not a send that never happened', () => {
 
   it('calls a lesson nothing has touched NOT SENT', () => {
     const row = lesson({ queue: null });
-    expect(outcomeOf(row)).toBe('not-sent');
+    expect(outcomeOf(row, false)).toBe('not-sent');
 
     const digest = buildSignoffDigest(day({ lessons: [row] }));
     expect(digest.counts.notSent).toBe(1);
@@ -81,7 +83,7 @@ describe('a send that failed is not a send that never happened', () => {
     // attempt_count 0 means the item is waiting its first try: nothing has
     // failed yet, so reporting it as "being retried" would invent a failure.
     const row = lesson({ queue: { state: 'pending', attempt_count: 0 } });
-    expect(outcomeOf(row)).toBe('not-sent');
+    expect(outcomeOf(row, false)).toBe('not-sent');
   });
 
   it('keeps the three apart in one day', () => {
@@ -98,19 +100,77 @@ describe('a send that failed is not a send that never happened', () => {
   });
 });
 
+/**
+ * THE FIRST VERSION'S BUG, kept as a test.
+ *
+ * Every `pending` row was reported as "nothing has tried to send this, the
+ * hourly sync is probably not running". On 18 Dec 2026 all 259 pending rows were
+ * approval-gate holds waiting for a human in the portal: a working system
+ * reported as a broken one, which is the same class of wrong answer the whole
+ * digest exists to prevent.
+ */
+describe('a lesson waiting for an admin is not a lesson nothing tried', () => {
+  it('reports an unapproved lesson as waiting while the gate is on', () => {
+    const row = lesson({ approved_at: null });
+    expect(outcomeOf(row, true)).toBe('awaiting-approval');
+
+    const digest = buildSignoffDigest(day({ lessons: [row], requireApproval: true }));
+    expect(digest.counts.awaitingApproval).toBe(1);
+    expect(digest.counts.notSent).toBe(0);
+    expect(digest.text).toContain('WAITING FOR APPROVAL');
+    expect(digest.text).not.toContain('NOT SENT YET');
+  });
+
+  it('reports the same row as not sent when the gate is off', () => {
+    const row = lesson({ approved_at: null });
+    expect(outcomeOf(row, false)).toBe('not-sent');
+  });
+
+  it('does not call an APPROVED but unsent lesson a gate hold', () => {
+    // Approved and still pending means the release pass has not sent it: that
+    // is a real "not sent", and hiding it behind the gate would lose it.
+    const row = lesson({ approved_at: '2026-12-17T09:00:00Z' });
+    expect(outcomeOf(row, true)).toBe('not-sent');
+  });
+
+  it('still reports a failed send as failed, gate or no gate', () => {
+    // The gate is asked first, so a lesson that is both unapproved and dead in
+    // the queue reads as a gate hold - but an APPROVED one that died must not.
+    const row = lesson({
+      approved_at: '2026-12-17T09:00:00Z',
+      queue: { state: 'dead', attempt_count: 3 },
+    });
+    expect(outcomeOf(row, true)).toBe('failed');
+  });
+
+  it('keeps approval holds off the "need attention" subject line', () => {
+    // While the gate is on these are the commonest state there is. Counting
+    // them as problems would mark every day as needing attention.
+    const digest = buildSignoffDigest(
+      day({
+        lessons: [lesson({ approved_at: null })],
+        requireApproval: true,
+        attendance: { received: 1, ineligible: 0, eligibleWithoutRow: [] },
+      }),
+    );
+    expect(digest.subject).toContain('waiting for approval');
+    expect(digest.subject).not.toContain('need attention');
+  });
+});
+
 describe('the other outcomes come from the row, not the queue', () => {
   it('reads signed, sent and held off the status', () => {
-    expect(outcomeOf(lesson({ status: 'signed' }))).toBe('signed');
-    expect(outcomeOf(lesson({ status: 'sent', sent_at: '2026-12-17T20:00:00Z' }))).toBe(
+    expect(outcomeOf(lesson({ status: 'signed' }), false)).toBe('signed');
+    expect(outcomeOf(lesson({ status: 'sent', sent_at: '2026-12-17T20:00:00Z' }), false)).toBe(
       'awaiting-signature',
     );
-    expect(outcomeOf(lesson({ status: 'skipped', skip_reason: 'no-parent' }))).toBe('held');
+    expect(outcomeOf(lesson({ status: 'skipped', skip_reason: 'no-parent' }), false)).toBe('held');
   });
 
   it('does not let a dead queue row override a signed lesson', () => {
     // A filing item can die after the parent has signed. The lesson is signed.
     const row = lesson({ status: 'signed', queue: { state: 'dead', attempt_count: 3 } });
-    expect(outcomeOf(row)).toBe('signed');
+    expect(outcomeOf(row, false)).toBe('signed');
   });
 
   it('names the students held for want of a parent', () => {

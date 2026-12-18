@@ -68,3 +68,30 @@ re-enabled means mailing the same backlog every morning until it is ignored.
   ten not-sent are the switched-off hourly sync, which is the point.
 - NOT deployed. The recipient is unset everywhere on purpose; setting it before the
   sync is running again would mail the same backlog every morning.
+
+### 2026-12-18 (correction: approval holds)
+
+- **The first version was wrong about the commonest case.** Asked whether the flow
+  is webhook-driven, checked the 259 pending rows: every one has `approved_at` null
+  and zero are approved-but-unsent. They are approval-gate holds waiting for a human
+  on the approvals page - `SIGNOFF_REQUIRE_APPROVAL` doing its job - and the digest
+  reported them as "nothing has tried to send these, the hourly sync is probably not
+  running". A working system described as a broken one, which is the same class of
+  wrong answer the digest was built to prevent.
+- Fixed: `awaiting-approval` is a seventh outcome, read from `approved_at` AND the
+  gate flag, since the flag changes what a `pending` row means. Asked BEFORE the
+  queue, because `processLessonSignoff` returns `awaiting-approval` from inside the
+  queue item - the item completes successfully without sending, so a queue-first
+  reading would call it a clean send.
+- Approval holds deliberately do NOT count toward "need attention" on the subject
+  line: while the gate is on they are the commonest state there is, and marking
+  every day as needing attention is how a channel stops being read. They get their
+  own section and their own subject wording instead.
+- Three more mutations, red then restored: drop the gate branch; ignore the gate
+  flag; count holds as problems.
+- Verify green: 1494 tests, 95 files. Live re-run for 17 Dec now reads
+  awaitingApproval 10, notSent 0 (was notSent 10).
+- **Webhook counts are NOT sourceable.** `wl_webhook_received` / `_acted` /
+  `_not_acted` / `_rejected` are log lines on Vercel only; nothing persists a
+  delivery. A received-vs-acted funnel needs a table first - noted as a follow-up,
+  not faked from what is in the database.
