@@ -96,6 +96,7 @@ export async function loadConfig(input: LoadConfigInput = {}): Promise<AppConfig
     SIGNOFF_REQUIRE_APPROVAL: processEnv.SIGNOFF_REQUIRE_APPROVAL,
     SIGNOFF_ALLOW_TEST_RECIPIENT: processEnv.SIGNOFF_ALLOW_TEST_RECIPIENT,
     SIGNOFF_PAUSE_REMINDERS: processEnv.SIGNOFF_PAUSE_REMINDERS,
+    SIGNOFF_DIGEST_TO: processEnv.SIGNOFF_DIGEST_TO,
     GOOGLE_OAUTH_HOST: processEnv.GOOGLE_OAUTH_HOST,
     GOOGLE_DRIVE_API_HOST: processEnv.GOOGLE_DRIVE_API_HOST,
     GOOGLE_SHEETS_API_HOST: processEnv.GOOGLE_SHEETS_API_HOST,
@@ -191,6 +192,7 @@ export async function loadConfig(input: LoadConfigInput = {}): Promise<AppConfig
       requireApproval: runtime.data.SIGNOFF_REQUIRE_APPROVAL,
       allowTestRecipient: runtime.data.SIGNOFF_ALLOW_TEST_RECIPIENT,
       pauseReminders: runtime.data.SIGNOFF_PAUSE_REMINDERS,
+      digestTo: runtime.data.SIGNOFF_DIGEST_TO ?? null,
       drive: Object.freeze({
         oauthHost: runtime.data.GOOGLE_OAUTH_HOST ?? null,
         apiHost: runtime.data.GOOGLE_DRIVE_API_HOST ?? null,

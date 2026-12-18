@@ -53,6 +53,7 @@ const SIGNOFF: SignoffConfig = {
   requireApproval: false,
   allowTestRecipient: false,
   pauseReminders: false,
+  digestTo: null,
   drive: {
     oauthHost: 'oauth.example.test',
     apiHost: 'drive.example.test',

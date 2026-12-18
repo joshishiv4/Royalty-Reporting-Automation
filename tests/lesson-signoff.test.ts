@@ -49,6 +49,7 @@ const SIGNOFF: SignoffConfig = {
   requireApproval: false,
   allowTestRecipient: false,
   pauseReminders: false,
+  digestTo: null,
   drive: {
     oauthHost: null,
     apiHost: null,
@@ -296,6 +297,7 @@ describe('missingSignoffSettings', () => {
       requireApproval: false,
       allowTestRecipient: false,
       pauseReminders: false,
+      digestTo: null,
       drive: {
         oauthHost: null,
         apiHost: null,

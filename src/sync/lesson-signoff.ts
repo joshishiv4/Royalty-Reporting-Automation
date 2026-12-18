@@ -596,7 +596,7 @@ export async function noLongerAttended(
 }
 
 /** The eligible group's key (SIGNOFF_GROUP, "SDC Clients"), or null when not stored. */
-async function eligibleGroupKey(
+export async function eligibleGroupKey(
   db: SupabaseClient,
   kBusiness: string,
   signoff: SignoffConfig,

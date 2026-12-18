@@ -32,6 +32,7 @@ const SIGNOFF: SignoffConfig = {
   requireApproval: true,
   allowTestRecipient: false,
   pauseReminders: false,
+  digestTo: null,
   drive: {
     oauthHost: null,
     apiHost: null,

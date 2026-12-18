@@ -1,7 +1,7 @@
 ---
 id: 049
 title: End-of-day sign-off digest — today's lessons, and whether each parent's form was sent
-status: backlog
+status: active
 priority: high
 depends_on: [038]
 created: 2026-12-18

@@ -1,7 +1,7 @@
 # Status and plan
 
-Last updated **17 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 17 Dec update covers the sync-reliability entry under "In progress" only. The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
+Last updated **18 Dec 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 18 Dec update covers the never-emailed-lessons entry under "In progress" only. The 17 Dec update covers the sync-reliability entry under "In progress" only. The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
 the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
@@ -34,6 +34,61 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 number — the thing the project is named for — has not been written. See "Not
 started" below.
 
+
+### Nobody was told that 259 lessons were never emailed, 18 Dec 2026 - digest written, not deployed, `SIGNOFF_DIGEST_TO` not set
+
+On 18 Dec the database held **259 `pending` sign-off rows with no `sent_at`**, and
+the last genuine send to a mapped parent was dated **3 December** - fifteen days in
+which no parent received a form and no channel said so. The counts that morning:
+
+| status | rows |
+| --- | --- |
+| `pending` (never emailed) | 259 |
+| `sent` | 76 |
+| `signed` | 13 |
+| `skipped/no-parent` | 23 |
+| `skipped/multiple-fi` | 3 |
+
+The cause was the hourly sync being switched off by hand. The reason nobody knew is
+the interesting part, and it is a gap in the reporting rather than a bug: the
+watchdog reports jobs overdue against their declared cadence and the parked backlog,
+and the dead-letter digest reports failures whose retries are spent. **Neither asks
+whether a form was sent for each of today's lessons**, so a system that had simply
+stopped doing its work looked exactly like one with nothing wrong.
+
+Task 049 adds the missing question as a daily report: `signoff:digest`, every lesson
+of a studio day with what became of it, mailed to `SIGNOFF_DIGEST_TO`.
+
+**A report, not an alarm, and therefore its own channel.** `alerts.yml` mails only
+when something is wrong, because a channel that mails on healthy days stops being
+read. That rule is right, so the digest does not share its recipient: it mails every
+day there were lessons, because "all 23 went out" is the answer it exists to give.
+
+**What the lesson row could not say.** A failed send returns `send-failed` and leaves
+the row `pending` with `sent_at` null, so a bounced email and one never attempted are
+indistinguishable there. The queue holds the difference - `pass.ts` requeues with a
+reason - and `lesson_signoff.k_visit` is unique, so the digest joins `sync_queue` on
+`target_key` and reports `failed`, `retrying` and `not-sent` as three outcomes. No
+column was added: one fact in two places is the drift `0085` documents.
+
+**Attendance is read separately, and honestly.** "Lessons received from WL" comes
+from `attendance`, not from `lesson_signoff`, so a lesson the sync dropped - which
+creates no row at all - still appears. Students outside the eligible group are
+counted apart, since no sign-off is expected for them and reporting the raw
+difference would cry wolf daily. A read that fails prints "not available" rather
+than substituting the sign-off count.
+
+Proved by mutation, five of them, each confirmed red then restored: report a dead
+queue item as retrying; collapse every `pending` lesson into "not sent"; substitute
+the lesson count for an unavailable attendance figure; settle the timezone offset
+once instead of twice (caught by Auckland, 27 Sep 2026, where one pass lands an hour
+out); drop the signed short-circuit so a dead filing item hides a signature.
+
+**NOT DEPLOYED, and deliberately inert until it is turned on.** `SIGNOFF_DIGEST_TO`
+is unset everywhere, so the command runs green and sends nothing. Before setting it:
+turn the hourly sync back on. Shipped while the sync is off, the digest mails the
+same 259-lesson backlog every morning until nobody opens it - which is the exact
+failure `alerts.yml` was built to avoid.
 
 ### The scheduled sync failed 9 runs in 12, 11-17 Dec 2026 - fixes written, not deployed, maintenance not done
 
