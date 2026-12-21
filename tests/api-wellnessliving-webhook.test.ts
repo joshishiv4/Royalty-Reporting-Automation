@@ -61,6 +61,7 @@ function route(over: Partial<WlWebhookRouteDeps> = {}) {
     },
     loadConfig: () => Promise.resolve(CONFIG),
     write: (line) => logged.push(line),
+    record: () => Promise.resolve(() => Promise.resolve()),
     ...over,
   };
   return { POST: makeWlWebhookRoute(deps), started, logged };
@@ -591,6 +592,91 @@ describe('/api/wellnessliving-webhook - stage 2, acting on an appointment', () =
       reason: 'signoff-not-configured',
     });
     expect(lines(r.logged)[1]?.missing).toContain('SMTP_HOST');
+  });
+
+  /** The deliveries recorded for the daily digest, and the outcome of each. */
+  function recording(act?: WlWebhookRouteDeps['act'], config: AppConfig = READY) {
+    const steps: unknown[] = [];
+    const r = route({
+      loadConfig: () => Promise.resolve(config),
+      act:
+        act ??
+        (() => {
+          steps.push('act');
+          return Promise.resolve({ kind: 'not-attended', idVisit: '1' } as const);
+        }),
+      record: (_c, d) => {
+        steps.push(d);
+        return Promise.resolve((result) => {
+          steps.push(result);
+          return Promise.resolve();
+        });
+      },
+    });
+    return { ...r, steps };
+  }
+  const IDS = { topic: TOPIC, kAppointment: '138943014', uid: '38395038' };
+
+  it('records the delivery BEFORE the work, and its outcome after', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const r = recording();
+    await r.POST(appointment());
+    await Promise.all(r.started);
+    expect(r.steps).toEqual([IDS, 'act', { outcome: 'not-attended', reason: '1' }]);
+  });
+
+  it('records a failure, and a delivery that was never acted on', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const failed = recording(() => Promise.reject(new Error('no')));
+    await failed.POST(appointment());
+    await Promise.all(failed.started);
+    expect(failed.steps).toEqual([IDS, { outcome: 'failed', reason: null }]);
+
+    const other = recording();
+    await other.POST(appointment({ 'x-topic': 'client.create' }));
+    await Promise.all(other.started);
+    expect(other.steps[1]).toEqual({ outcome: 'not-acted', reason: 'other-topic' });
+
+    const unset = recording(undefined, { ...READY, smtp: { host: null } } as unknown as AppConfig);
+    await unset.POST(appointment());
+    await Promise.all(unset.started);
+    expect(unset.steps).toEqual([IDS, { outcome: 'not-acted', reason: 'signoff-not-configured' }]);
+  });
+
+  it('records neither a refused delivery nor another business', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const headers = [{ 'x-signature-256': sign(BODY, 'nope-0000') }, { 'x-business_id': '999999' }];
+    for (const h of headers) {
+      const r = recording();
+      await r.POST(appointment(h));
+      await Promise.all(r.started);
+      expect(r.steps, JSON.stringify(h)).toEqual([]);
+    }
+  });
+
+  // A sign-off matters more than the note saying it happened.
+  it('still acts when the record cannot be written, and says so', async () => {
+    vi.stubEnv('WL_WEBHOOK_KEY', KEY);
+    const calls: unknown[] = [];
+    for (const record of [
+      () => Promise.reject(new Error('table missing')),
+      () => Promise.resolve(() => Promise.reject(new Error('table missing'))),
+    ]) {
+      const r = route({
+        loadConfig: () => Promise.resolve(READY),
+        act: (_c, ref) => {
+          calls.push(ref);
+          return Promise.resolve({ kind: 'not-eligible' } as const);
+        },
+        record,
+      });
+      expect((await r.POST(appointment())).status).toBe(200);
+      await Promise.all(r.started);
+      const msgs = lines(r.logged).map((l) => l.msg);
+      expect(msgs).toContain('wl_webhook_acted');
+      expect(msgs).toContain('wl_webhook_record_failed');
+    }
+    expect(calls).toHaveLength(2);
   });
 
   // The answer was already 200: a failure is logged for the hourly sync to cover.

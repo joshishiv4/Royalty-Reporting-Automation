@@ -188,14 +188,32 @@ export function parseVisitElement(body: unknown, kBusiness: string): ParsedVisit
   };
 }
 
-/** The pointers /v1/schedule/page/list returns. Nothing else is on them. */
-export function parseVisitList(body: unknown): string[] {
-  const out = new Set<string>();
+/** One visit as /v1/schedule/page/list names it: which, and when it starts (UTC). */
+export interface VisitPointer {
+  readonly kVisit: string;
+  /**
+   * `dtu_date` as epoch ms, or null when WL sent none. WL's text is UTC but says
+   * so nowhere, and Date.parse would read it in the machine's own zone.
+   */
+  readonly startsAtMs: number | null;
+}
+
+/** The list's pointers with their start. No appointment key is on them. */
+export function parseVisitPointers(body: unknown): VisitPointer[] {
+  const out = new Map<string, VisitPointer>();
   for (const value of collection(asRecord(body)?.a_visit)) {
-    const kVisit = readString(asRecord(value), 'k_visit');
-    if (kVisit !== null) out.add(kVisit);
+    const rec = asRecord(value);
+    const kVisit = readString(rec, 'k_visit');
+    if (kVisit === null || out.has(kVisit)) continue;
+    const at = Date.parse(`${(wlDate(readString(rec, 'dtu_date')) ?? '').replace(' ', 'T')}Z`);
+    out.set(kVisit, { kVisit, startsAtMs: Number.isFinite(at) ? at : null });
   }
-  return [...out];
+  return [...out.values()];
+}
+
+/** Just the keys, for the hourly pass. */
+export function parseVisitList(body: unknown): string[] {
+  return parseVisitPointers(body).map((p) => p.kVisit);
 }
 
 export interface WriteClientSessionInput {

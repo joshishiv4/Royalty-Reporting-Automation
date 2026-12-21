@@ -18,6 +18,13 @@ import {
   isAppointmentTopic,
   processAppointmentEvent,
 } from '../src/sync/wl-appointment-event.js';
+import {
+  closeDelivery,
+  type Delivery,
+  type DeliveryResult,
+  deliveryResultOf,
+  openDelivery,
+} from '../src/sync/wl-webhook-record.js';
 
 /**
  * WellnessLiving's webhook (task 041).
@@ -45,6 +52,10 @@ import {
  * the exact bytes, and a parsed body serialised again would not match. The body
  * is read once, as bytes, verified, and only then parsed.
  *
+ * EVERY VERIFIED DELIVERY FOR OUR BUSINESS IS RECORDED (wl_webhook_delivery,
+ * 0092) before it is acted on, and its outcome after - the end-of-day digest
+ * reads them. A record that cannot be written is logged and the work goes on.
+ *
  * ANSWERS AT ONCE. WellnessLiving times out after 5 seconds; logging and the
  * work run under Vercel's waitUntil, after the answer.
  *
@@ -54,6 +65,9 @@ import {
  * delivery is logged `wl_webhook_not_acted` and left to the hourly sync.
  */
 
+/** Stores one delivery's outcome, once it is known. */
+type CloseRecord = (result: DeliveryResult) => Promise<void>;
+
 export interface WlWebhookRouteDeps {
   readonly waitUntil: (promise: Promise<unknown>) => void;
   readonly loadConfig: () => Promise<AppConfig>;
@@ -61,6 +75,8 @@ export interface WlWebhookRouteDeps {
   readonly write?: (line: string) => void;
   /** Stage 2's work for one appointment delivery. The real one when absent. */
   readonly act?: (config: AppConfig, ref: AppointmentRef) => Promise<AppointmentEventResult>;
+  /** Records a delivery and returns how to record its outcome. The real one when absent. */
+  readonly record?: (config: AppConfig, delivery: Delivery) => Promise<CloseRecord>;
 }
 
 const json = (status: number, body: unknown): Response =>
@@ -75,8 +91,15 @@ const realAct = (config: AppConfig, ref: AppointmentRef): Promise<AppointmentEve
     ref,
   );
 
+const realRecord = async (config: AppConfig, delivery: Delivery): Promise<CloseRecord> => {
+  const db = new SupabaseClient(config.supabase);
+  const id = await openDelivery(db, config.wl.kBusiness, delivery);
+  return (result) => closeDelivery(db, id, result);
+};
+
 export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
   const act = deps.act ?? realAct;
+  const record = deps.record ?? realRecord;
   return async function POST(request: Request): Promise<Response> {
     const key = process.env.WL_WEBHOOK_KEY;
     const rawBody = new Uint8Array(await request.arrayBuffer());
@@ -133,6 +156,27 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
       // here means the subscription has moved to V2.
       log.info('wl_webhook_received', { configRead: config !== null, scheme, ...summary });
 
+      const ref = appointmentRef(rawBody);
+      const recordFailed = (error: unknown): void => {
+        const message = error instanceof Error ? error.message : 'unknown error';
+        log.warn('wl_webhook_record_failed', {
+          error: config === null ? 'unknown error' : scrubMessage(message, config),
+        });
+      };
+      let close: CloseRecord = () => Promise.resolve();
+      if (config !== null && summary.business === 'ours') {
+        try {
+          close = await record(config, {
+            topic: summary.topic,
+            kAppointment: ref?.kAppointment ?? null,
+            uid: ref?.uid ?? null,
+          });
+        } catch (error: unknown) {
+          recordFailed(error);
+        }
+      }
+      const finish = (result: DeliveryResult): Promise<void> => close(result).catch(recordFailed);
+
       // Stage 2 acts on the appointment topics, for OUR business only.
       //
       // A DROPPED DELIVERY SAYS SO (3 Dec 2026). This used to return with no
@@ -148,19 +192,21 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
           topic: summary.topic,
           business: summary.business,
         });
+        await finish({ outcome: 'not-acted', reason: 'other-topic' });
         return;
       }
-      const ref = appointmentRef(rawBody);
       if (ref === null || config === null) {
         log.warn('wl_webhook_not_acted', {
           reason: config === null ? 'config-unreadable' : 'no-appointment-ids',
         });
+        await finish({ outcome: 'not-acted', reason: 'no-appointment-ids' });
         return;
       }
       const missing = missingSignoffSettings(config);
       if (missing.length > 0) {
         // Key NAMES only. The hourly sync sends the lesson once they are set.
         log.warn('wl_webhook_not_acted', { reason: 'signoff-not-configured', missing });
+        await finish({ outcome: 'not-acted', reason: 'signoff-not-configured' });
         return;
       }
       try {
@@ -170,6 +216,7 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
           uid: ref.uid,
           result,
         });
+        await finish(deliveryResultOf(result));
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'unknown error';
         log.error('wl_webhook_act_failed', {
@@ -177,6 +224,7 @@ export function makeWlWebhookRoute(deps: WlWebhookRouteDeps) {
           uid: ref.uid,
           error: scrubMessage(message, config),
         });
+        await finish({ outcome: 'failed', reason: null });
       }
     });
     return json(200, { ok: true });
