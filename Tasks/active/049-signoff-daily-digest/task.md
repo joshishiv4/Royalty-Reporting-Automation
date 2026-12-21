@@ -49,6 +49,15 @@ A new daily report, its own channel, assembled from data that already exists.
 - A scheduled workflow that reuses `.github/workflows/sync-run.yml` for its environment.
 - `SIGNOFF_DIGEST_TO` in the config schema, `.env.example` and `docs/RUNBOOK.md`.
 
+### Phase 2 (21 Dec 2026, plan approved): webhooks, and "did it cover all of them"
+
+- Store every verified webhook with its outcome (`wl_webhook_delivery`, 0092).
+- The email adds: webhooks received and for which lessons; forms emailed that day whatever
+  the lesson date; attended lessons with no webhook; lessons no longer attended; one line
+  saying whether every attended lesson that needs a form has a record.
+- Sent just after the studio's midnight.
+- First, the rescheduled-date bug found on the way: it made two false "missing" reports.
+
 ## Out of scope
 
 - **Delivery or bounce tracking.** `sent_at` records that the SMTP server accepted the

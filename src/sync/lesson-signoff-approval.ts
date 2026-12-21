@@ -21,6 +21,7 @@
  */
 
 import {
+  currentVisit,
   ID_VISIT_ATTENDED,
   buildPrefillUrl,
   chooseRecipient,
@@ -66,6 +67,12 @@ export type ReleaseResult =
   | { readonly kind: 'not-due' }
   /** WL no longer marks the lesson attended. Nothing sent, nothing rewritten. */
   | { readonly kind: 'not-attended' }
+  /**
+   * The lesson was rescheduled after this row was written, so the form would
+   * print a date WL no longer has. Nothing sent; the next sign-off pass rewrites
+   * the row with the current date and it can go out then.
+   */
+  | { readonly kind: 'date-changed' }
   /** The mapping went away, or became a relationship that may not sign. */
   | { readonly kind: 'no-parent' }
   /** A snapshotted field the form needs is missing. */
@@ -81,6 +88,7 @@ export type ReleaseResult =
 
 interface ApprovalRow extends ReminderRow {
   readonly approved_at: string | null;
+  readonly dt_start_utc: string;
 }
 
 /**
@@ -98,7 +106,7 @@ export async function releaseApprovedLesson(
 ): Promise<ReleaseResult> {
   const rows = await db.select<ApprovalRow>(
     'lesson_signoff',
-    `id=eq.${lessonId}&select=${RELEASE_COLUMNS},approved_at&limit=1`,
+    `id=eq.${lessonId}&select=${RELEASE_COLUMNS},approved_at,dt_start_utc&limit=1`,
   );
   const row = rows[0];
   // Gone, never approved, or already past pending. All one answer on purpose:
@@ -109,12 +117,10 @@ export async function releaseApprovedLesson(
 
   // RE-CHECK 1: is it still attended? WL changes visit outcomes after the fact,
   // and a lesson that did not happen must not have a form sent about it.
-  const attendance = await db.select<{ id_visit: string | null }>(
-    'attendance',
-    `k_visit=eq.${row.k_visit}&select=id_visit&limit=1`,
-  );
-  const a = attendance[0];
+  const a = await currentVisit(db, row.k_visit);
   if (a === undefined || a.id_visit !== ID_VISIT_ATTENDED) return { kind: 'not-attended' };
+  // And is it still on the day the form would say?
+  if (Date.parse(a.dt_start_utc) !== Date.parse(row.dt_start_utc)) return { kind: 'date-changed' };
 
   // RE-CHECK 2: is there still somebody who may sign? Resolved fresh rather
   // than taken from the approval, because the mapping is exactly what an admin

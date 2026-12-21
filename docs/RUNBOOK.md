@@ -371,6 +371,12 @@ the hourly sync sends the lesson as before.
 → redeploy. It is not needed in GitHub Actions: only Vercel runs this route. It goes in no
 file, log line or chat.
 
+**Which lessons did WL tell us about?** `wl_webhook_delivery` (0092) has one row per verified
+delivery for our business, and the end-of-day digest reports them: how many arrived, for
+which lessons, and which attended lessons had none. `outcome` null means the work started
+and never finished. **Apply 0092 before deploying**: without it each delivery logs
+`wl_webhook_record_failed`, sign-offs still work, and the digest says "not available".
+
 **Checking it:** mark a lesson attended in WellnessLiving, then Vercel → this project →
 Logs → filter `wl_webhook_received`. One line per delivery with `topic`, `business`
 (`ours` / `other` / `unknown` — the id itself is never logged), `version`, the body's field
@@ -729,7 +735,7 @@ plan limit rather than a preference.
 | [`.github/workflows/sync.yml`](../.github/workflows/sync.yml)                 | Hourly at :17, the whole sync   | A runner has no 60-second cap                           |
 | [`.github/workflows/sync-monthly.yml`](../.github/workflows/sync-monthly.yml) | Monthly re-read                 | Same cap, and this is the pass that needs the time most |
 | [`.github/workflows/alerts.yml`](../.github/workflows/alerts.yml)             | Daily 06:00, the watchdog sweep | Moved off Vercel — see the warning below                |
-| [`.github/workflows/signoff-digest.yml`](../.github/workflows/signoff-digest.yml) | Daily 13:00, the end-of-day sign-off report | Mails on healthy days too, so it is NOT the alert channel |
+| [`.github/workflows/signoff-digest.yml`](../.github/workflows/signoff-digest.yml) | Daily 05:15 (just after midnight in New York), the end-of-day sign-off report | Mails on healthy days too, so it is NOT the alert channel |
 | [`.github/workflows/sync-range.yml`](../.github/workflows/sync-range.yml)     | An arbitrary range, by hand     | No cadence — it runs when somebody asks                 |
 | [`.github/workflows/sync-run.yml`](../.github/workflows/sync-run.yml)         | Not a schedule                  | The environment the four above share, written once      |
 | [`vercel.json`](../vercel.json)                                               | **No cron at all**              | It held the watchdog until 21 Sep 2026 — see below      |

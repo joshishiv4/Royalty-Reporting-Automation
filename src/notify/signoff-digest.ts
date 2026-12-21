@@ -24,6 +24,12 @@
  * the difference - it requeued the item with a reason - so the reader joins it
  * in and this module reports three distinct states where the row has one.
  *
+ * WEBHOOKS ARE REPORTED BESIDE THE LESSONS, NOT INSTEAD OF THEM (21 Dec 2026).
+ * "Did WellnessLiving tell us?" and "did the parent get a form?" are two
+ * questions: the sync also finds lessons, so an attended lesson with no webhook
+ * can still be fully handled. That is why a missing webhook has its own section
+ * and never counts as a problem on the subject line.
+ *
  * NO SIDS, STATUS CODES OR TRACE IDS IN THE BODY, following failure-digest.ts:
  * they mean nothing to somebody reading their inbox, and they live on the queue
  * row for whoever opens the database.
@@ -54,6 +60,33 @@ export interface DigestLesson {
   /** Null while an admin has not released it. See `requireApproval`. */
   readonly approved_at: string | null;
   readonly queue: DigestQueueState | null;
+  /** WellnessLiving no longer marks it attended, so no form is due. */
+  readonly noLongerAttended?: boolean;
+}
+
+/** One lesson WellnessLiving sent webhooks about, with the outcome that stands. */
+export interface DigestWebhookLesson {
+  /** Who, when and which class - or the ids, when we do not know the lesson. */
+  readonly label: string;
+  /** wl-webhook-record.ts's outcome; null when the work never finished. */
+  readonly outcome: string | null;
+  readonly reason: string | null;
+}
+
+/**
+ * The day's webhooks. Null on DigestDay means they could not be read, which is
+ * printed as "not available" - never as zero.
+ */
+export interface DigestWebhooks {
+  readonly deliveries: number;
+  /** Deliveries that named no lesson: other topics, or no ids in the body. */
+  readonly aboutNoLesson: number;
+  readonly lessons: readonly DigestWebhookLesson[];
+  /**
+   * Attended lessons needing a form that no webhook arrived for. Null when
+   * recording did not cover the whole day, because then absence proves nothing.
+   */
+  readonly attendedWithout: readonly string[] | null;
 }
 
 /**
@@ -73,6 +106,8 @@ export interface DigestLesson {
 export interface DigestAttendance {
   readonly received: number | null;
   readonly ineligible: number;
+  /** Eligible students in a class that needs no form. Normal, not a fault. */
+  readonly otherClass: number;
   readonly eligibleWithoutRow: readonly string[];
 }
 
@@ -81,6 +116,9 @@ export interface DigestDay {
   readonly day: string;
   readonly attendance: DigestAttendance;
   readonly lessons: readonly DigestLesson[];
+  readonly webhooks: DigestWebhooks | null;
+  /** Every form emailed during this day, whatever day its lesson was. */
+  readonly formsSent: readonly string[] | null;
   /**
    * Whether the admin approval gate is on (`SIGNOFF_REQUIRE_APPROVAL`).
    *
@@ -114,6 +152,12 @@ export interface DigestCounts {
   /** Held by the admin approval gate, waiting for a human in the portal. */
   readonly awaitingApproval: number;
   readonly eligibleWithoutRow: number;
+  readonly noLongerAttended: number;
+  /** Null: could not be read. */
+  readonly formsSent: number | null;
+  readonly webhookDeliveries: number | null;
+  readonly webhookLessons: number | null;
+  readonly attendedWithoutWebhook: number | null;
 }
 
 /**
@@ -137,6 +181,7 @@ export type LessonOutcome =
   | 'awaiting-signature'
   | 'held'
   | 'awaiting-approval'
+  | 'no-longer-attended'
   | 'failed'
   | 'retrying'
   | 'not-sent';
@@ -153,6 +198,9 @@ export type LessonOutcome =
  */
 export function outcomeOf(lesson: DigestLesson, requireApproval: boolean): LessonOutcome {
   if (lesson.status === 'signed') return 'signed';
+  // Before 'held' and the gate: approving it, or mapping a parent, would be work
+  // on a lesson that did not happen. A form already SENT stays 'awaiting-signature'.
+  if (lesson.noLongerAttended === true && lesson.status !== 'sent') return 'no-longer-attended';
   if (lesson.status === 'skipped') return 'held';
   if (lesson.status === 'sent') return 'awaiting-signature';
   // status is 'pending' from here: the row alone says nothing about why.
@@ -182,6 +230,105 @@ function timeOf(dtlLocal: string): string {
   const hour = Number(m[1]);
   const hour12 = hour % 12 === 0 ? 12 : hour % 12;
   return `${String(hour12)}:${m[2]} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+/** Most lines one list prints. The count above it is always the whole number. */
+const MAX_LINES = 100;
+
+function listed(lines: readonly string[]): string[] {
+  const out = lines.slice(0, MAX_LINES).map((line) => `  - ${line}`);
+  if (lines.length > MAX_LINES) out.push(`  ... and ${String(lines.length - MAX_LINES)} more`);
+  return out;
+}
+
+/** WellnessLiving's visit status, for a lesson that is not attended. */
+const VISIT_STATUS: Record<string, string> = {
+  '1': 'booked, not attended yet',
+  '2': 'on the wait list',
+  '4': 'cancelled late',
+  '5': 'no-show',
+  '6': 'cancelled',
+  '7': 'waiting for staff to mark attendance',
+};
+
+const NOT_STORED: Record<string, string> = {
+  'not-eligible-member': 'no form needed - the student is not in the sign-off group',
+  'student-not-stored': 'new student - waiting for the next sync',
+  'not-in-wl-list': 'WellnessLiving did not list the lesson - waiting for the next sync',
+};
+
+/** One webhook outcome, in the reader's words. */
+function webhookLabel(outcome: string | null, reason: string | null): string {
+  switch (outcome) {
+    case null:
+      return 'processing did not finish - the next sync picks it up';
+    case 'sent':
+      return 'form emailed';
+    case 'awaiting-approval':
+      return 'added to the approval queue';
+    case 'held':
+      return `held - ${holdLabel(reason)}`;
+    case 'already-done':
+      return 'form already sent earlier';
+    case 'not-attended':
+      return VISIT_STATUS[reason ?? ''] ?? 'not attended';
+    case 'not-eligible':
+      return 'attended, but no new form needed (another class, or already sent)';
+    case 'not-stored-yet':
+      return NOT_STORED[reason ?? ''] ?? 'waiting for the next sync';
+    case 'lock-busy':
+      return 'the sync was already running and handles it';
+    case 'gone':
+      return 'the lesson details were not complete - waiting for the next sync';
+    case 'send-failed':
+      return 'the email could not be sent - it will be tried again';
+    case 'failed':
+      return 'processing failed - the next sync picks it up';
+    case 'not-acted':
+      return reason === 'signoff-not-configured'
+        ? 'not processed - the sign-off settings are missing'
+        : 'not processed';
+    default:
+      return outcome;
+  }
+}
+
+function webhookSection(webhooks: DigestWebhooks | null): string[] {
+  if (webhooks === null) {
+    return ['WEBHOOKS FROM WELLNESSLIVING: not available (they could not be read).', ''];
+  }
+  const { deliveries, lessons, aboutNoLesson, attendedWithout } = webhooks;
+  const lines = [
+    `WEBHOOKS FROM WELLNESSLIVING - ${String(deliveries)} received, about ${String(lessons.length)} lessons`,
+    '',
+  ];
+  const byLabel = new Map<string, string[]>();
+  for (const lesson of lessons) {
+    const key = webhookLabel(lesson.outcome, lesson.reason);
+    byLabel.set(key, [...(byLabel.get(key) ?? []), lesson.label]);
+  }
+  for (const [label, list] of byLabel) {
+    lines.push(`${label} - ${String(list.length)}:`, ...listed(list), '');
+  }
+  if (aboutNoLesson > 0) {
+    lines.push(`About something other than a lesson: ${String(aboutNoLesson)}`, '');
+  }
+  if (attendedWithout === null) {
+    lines.push(
+      'Attended lessons with no webhook: not available (webhooks were not being recorded for the whole day).',
+      '',
+    );
+  } else if (attendedWithout.length > 0) {
+    lines.push(
+      `ATTENDED, BUT NO WEBHOOK ARRIVED (${String(attendedWithout.length)})`,
+      '',
+      'The sync found these instead, so they are included in the counts above. ' +
+        'They only reach the approval queue later than the others.',
+      ...listed(attendedWithout),
+      '',
+    );
+  }
+  return lines;
 }
 
 function lessonLine(lesson: DigestLesson): string {
@@ -236,11 +383,18 @@ export function buildSignoffDigest(day: DigestDay): SignoffDigest {
     notSent: of('not-sent').length,
     awaitingApproval: of('awaiting-approval').length,
     eligibleWithoutRow: day.attendance.eligibleWithoutRow.length,
+    noLongerAttended: of('no-longer-attended').length,
+    formsSent: day.formsSent?.length ?? null,
+    webhookDeliveries: day.webhooks?.deliveries ?? null,
+    webhookLessons: day.webhooks?.lessons.length ?? null,
+    attendedWithoutWebhook: day.webhooks?.attendedWithout?.length ?? null,
   };
 
   const nothingHappened =
     day.lessons.length === 0 &&
     counts.eligibleWithoutRow === 0 &&
+    (counts.formsSent ?? 0) === 0 &&
+    (counts.webhookDeliveries ?? 0) === 0 &&
     (day.attendance.received ?? 0) === 0;
 
   // APPROVAL HOLDS ARE NOT PROBLEMS. They are the gate doing its job, and while
@@ -263,14 +417,36 @@ export function buildSignoffDigest(day: DigestDay): SignoffDigest {
       ? 'Attendance received from WellnessLiving: not available (the figure could not be read).'
       : `Attendance received from WellnessLiving: ${String(day.attendance.received)}`,
   );
-  lines.push(`Lessons needing a sign-off: ${String(day.lessons.length)}`);
+  const needed = day.lessons.length - counts.noLongerAttended + counts.eligibleWithoutRow;
+  lines.push(`Lessons needing a sign-off: ${String(needed)}`);
+  // THE ANSWER TO "DID IT COVER ALL OF THEM", in one line. Only claimed when the
+  // attendance could be read: without it there is nothing to compare against.
+  if (day.attendance.received !== null) {
+    lines.push(
+      counts.eligibleWithoutRow === 0
+        ? 'Every attended lesson that needs a form has a sign-off record.'
+        : `MISSING a sign-off record: ${String(counts.eligibleWithoutRow)} - listed below.`,
+    );
+  }
   if (day.attendance.ineligible > 0) {
     lines.push(
       `Not eligible for a sign-off: ${String(day.attendance.ineligible)} ` +
         '(the student is not in the sign-off group - this is normal)',
     );
   }
+  if (day.attendance.otherClass > 0) {
+    lines.push(
+      `Attended a class that needs no form: ${String(day.attendance.otherClass)} (this is normal)`,
+    );
+  }
   lines.push('');
+  lines.push(
+    day.formsSent === null
+      ? 'Forms emailed today: not available (they could not be read).'
+      : `Forms emailed today, for any lesson date: ${String(day.formsSent.length)}`,
+  );
+  lines.push('');
+  lines.push(`Of the lessons on ${day.day}:`);
   lines.push(`Signed: ${String(counts.signed)}`);
   lines.push(`Sent, waiting for a signature: ${String(counts.awaitingSignature)}`);
   lines.push(`Held: ${String(counts.held)}`);
@@ -278,7 +454,15 @@ export function buildSignoffDigest(day: DigestDay): SignoffDigest {
   lines.push(`Still being retried: ${String(counts.retrying)}`);
   lines.push(`Waiting for approval: ${String(counts.awaitingApproval)}`);
   lines.push(`Not sent yet: ${String(counts.notSent)}`);
+  if (counts.noLongerAttended > 0) {
+    lines.push(`No longer marked attended: ${String(counts.noLongerAttended)}`);
+  }
   lines.push('');
+
+  if (day.formsSent !== null && day.formsSent.length > 0) {
+    lines.push(`FORMS EMAILED TODAY (${String(day.formsSent.length)})`, '');
+    lines.push(...listed(day.formsSent), '');
+  }
 
   if (counts.failed > 0) {
     lines.push(`COULD NOT BE SENT (${String(counts.failed)})`);
@@ -299,10 +483,22 @@ export function buildSignoffDigest(day: DigestDay): SignoffDigest {
         'Nothing is wrong - but no parent receives a form until they are ' +
         'released, and reminders only start once the first email has gone.',
     );
-    for (const lesson of of('awaiting-approval').slice(0, 20)) lines.push(lessonLine(lesson));
-    if (counts.awaitingApproval > 20) {
-      lines.push(`  ... and ${String(counts.awaitingApproval - 20)} more`);
+    for (const lesson of of('awaiting-approval').slice(0, MAX_LINES)) {
+      lines.push(lessonLine(lesson));
     }
+    if (counts.awaitingApproval > MAX_LINES) {
+      lines.push(`  ... and ${String(counts.awaitingApproval - MAX_LINES)} more`);
+    }
+    lines.push('');
+  }
+
+  if (counts.noLongerAttended > 0) {
+    lines.push(`NO LONGER MARKED ATTENDED (${String(counts.noLongerAttended)})`, '');
+    lines.push(
+      'WellnessLiving changed these after they were attended, so no form is due. ' +
+        'If a lesson did happen, mark it attended again in WellnessLiving.',
+    );
+    for (const lesson of of('no-longer-attended')) lines.push(lessonLine(lesson));
     lines.push('');
   }
 
@@ -313,8 +509,10 @@ export function buildSignoffDigest(day: DigestDay): SignoffDigest {
       'Nothing has tried to send these. If this number is large or does not ' +
         'fall over the next day, the hourly sync is probably not running.',
     );
-    for (const lesson of of('not-sent').slice(0, 20)) lines.push(lessonLine(lesson));
-    if (counts.notSent > 20) lines.push(`  ... and ${String(counts.notSent - 20)} more`);
+    for (const lesson of of('not-sent').slice(0, MAX_LINES)) lines.push(lessonLine(lesson));
+    if (counts.notSent > MAX_LINES) {
+      lines.push(`  ... and ${String(counts.notSent - MAX_LINES)} more`);
+    }
     lines.push('');
   }
 
@@ -322,12 +520,11 @@ export function buildSignoffDigest(day: DigestDay): SignoffDigest {
     lines.push(`NO SIGN-OFF WAS CREATED (${String(counts.eligibleWithoutRow)})`);
     lines.push('');
     lines.push(
-      'WellnessLiving sent these lessons for students who should get a form, ' +
-        'but no sign-off record exists for them. Please forward this email to ' +
-        'the engineering team.',
+      'These were attended and need a form, but the webhook and the sync have not ' +
+        'created a sign-off for them yet. If one is still listed tomorrow, please ' +
+        'forward this email to the engineering team.',
     );
-    for (const name of day.attendance.eligibleWithoutRow.slice(0, 20)) lines.push(`  - ${name}`);
-    lines.push('');
+    lines.push(...listed(day.attendance.eligibleWithoutRow), '');
   }
 
   lines.push(...heldSection(of('held')));
@@ -343,18 +540,20 @@ export function buildSignoffDigest(day: DigestDay): SignoffDigest {
   if (counts.awaitingSignature > 0) {
     lines.push(`WAITING FOR A SIGNATURE (${String(counts.awaitingSignature)})`);
     lines.push('');
-    for (const lesson of of('awaiting-signature').slice(0, 20)) {
+    for (const lesson of of('awaiting-signature').slice(0, MAX_LINES)) {
       const chased =
         lesson.reminder_count === 0
           ? ''
           : ` - ${String(lesson.reminder_count)} reminder${lesson.reminder_count === 1 ? '' : 's'} sent`;
       lines.push(`${lessonLine(lesson)}${chased}`);
     }
-    if (counts.awaitingSignature > 20) {
-      lines.push(`  ... and ${String(counts.awaitingSignature - 20)} more`);
+    if (counts.awaitingSignature > MAX_LINES) {
+      lines.push(`  ... and ${String(counts.awaitingSignature - MAX_LINES)} more`);
     }
     lines.push('');
   }
+
+  lines.push(...webhookSection(day.webhooks));
 
   lines.push(
     '"Sent" means the email was accepted by the mail server. It does not ' +

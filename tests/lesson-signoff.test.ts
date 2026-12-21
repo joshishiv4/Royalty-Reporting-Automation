@@ -5,6 +5,8 @@ import type { SupabaseClient } from '../src/supabase/client.js';
 import {
   buildPrefillUrl,
   chooseFi,
+  currentVisit,
+  currentVisits,
   chooseRecipient,
   classFamily,
   courseCode,
@@ -1075,5 +1077,39 @@ describe('the approval gate (task 044)', () => {
     expect(await runGated(first.db, smtp)).toEqual({ kind: 'awaiting-approval' });
     expect(sent).toEqual([]);
     expect(first.updates).toEqual([]);
+  });
+});
+
+/**
+ * A rescheduled lesson keeps its old attendance row (21 Dec 2026: 6 of 11 such
+ * sign-offs carried the old date, 3 of them already emailed).
+ */
+describe('a rescheduled lesson is taken at its current date', () => {
+  const at = (day: string, updated: string, id_visit = '3') => ({
+    k_visit: 'v9',
+    uid: 'u',
+    k_period: 'p',
+    dt_start_utc: `2026-12-${day}T17:30:00+00:00`,
+    id_visit,
+    session: { updated_at: `2026-12-${updated}T00:00:00+00:00` },
+  });
+  const reading = (rows: unknown[]) => {
+    const read = () => Promise.resolve(rows);
+    return { select: read, selectAll: read } as unknown as SupabaseClient;
+  };
+
+  it('is the row whose session was written last, in either order, moved either way', async () => {
+    const moved = [at('17', '01'), at('15', '16', '1')];
+    for (const rows of [moved, [...moved].reverse()]) {
+      expect(await currentVisit(reading(rows), 'v9')).toMatchObject({
+        dt_start_utc: '2026-12-15T17:30:00+00:00',
+        id_visit: '1',
+      });
+      expect((await currentVisits(reading(rows), ['v9'])).get('v9')?.id_visit).toBe('1');
+    }
+  });
+
+  it('is undefined when nothing is stored', async () => {
+    expect(await currentVisit(reading([]), 'v9')).toBeUndefined();
   });
 });

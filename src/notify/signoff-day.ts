@@ -23,13 +23,21 @@
 
 import type { SignoffConfig } from '../config/schema.js';
 import type { SupabaseClient } from '../supabase/client.js';
-import { eligibleGroupKey, ID_VISIT_ATTENDED } from '../sync/lesson-signoff.js';
+import {
+  currentVisits,
+  eligibleGroupKey,
+  ID_VISIT_ATTENDED,
+  isSignoffClass,
+} from '../sync/lesson-signoff.js';
 import { wallClockMs } from '../sync/lesson-signoff-remind.js';
 import {
   buildSignoffDigest,
+  type DigestAttendance,
   type DigestCounts,
   type DigestLesson,
   type DigestQueueState,
+  type DigestWebhookLesson,
+  type DigestWebhooks,
 } from './signoff-digest.js';
 import { createSmtpClient, nullSmtpClient, type MailboxConfig } from './smtp.js';
 
@@ -101,6 +109,38 @@ interface QueueRow {
 interface AttendanceRow {
   readonly uid: string;
   readonly k_visit: string | null;
+  readonly k_period: string;
+  readonly dt_start_utc: string;
+}
+
+interface SessionInfo {
+  readonly k_period: string;
+  readonly dt_start_utc: string;
+  readonly dtl_start_local: string | null;
+  readonly text_title: string | null;
+  readonly session_kind: string | null;
+  readonly updated_at: string | null;
+}
+
+interface SentRow {
+  readonly student_name: string | null;
+  readonly dtl_start_local: string;
+  readonly class_title: string;
+  readonly sent_to: string | null;
+}
+
+interface DeliveryRow {
+  readonly k_appointment: string | null;
+  readonly uid: string | null;
+  readonly outcome: string | null;
+  readonly reason: string | null;
+}
+
+/** An attended lesson that needs a form, and how to name it in the email. */
+interface NeededLesson {
+  readonly kAppointment: string | null;
+  readonly uid: string;
+  readonly label: string;
 }
 
 /**
@@ -175,6 +215,22 @@ export async function notifySignoffDigest(
     }
   }
 
+  // A pending or held lesson WL has since un-attended needs no form. Left unknown
+  // when the read fails: the lesson then keeps the outcome its row gives it.
+  let unattended = new Set<string>();
+  try {
+    const open = rows.filter((r) => r.status === 'pending' || r.status === 'skipped');
+    const now = await currentVisits(
+      db,
+      open.map((r) => r.k_visit),
+    );
+    unattended = new Set(
+      [...now.values()].filter((v) => v.id_visit !== ID_VISIT_ATTENDED).map((v) => v.k_visit),
+    );
+  } catch {
+    // Reported as it stands.
+  }
+
   const lessons: DigestLesson[] = rows.map((r) => {
     const q = queueByVisit.get(r.k_visit);
     const queue: DigestQueueState | null =
@@ -189,11 +245,14 @@ export async function notifySignoffDigest(
       reminder_count: r.reminder_count,
       approved_at: r.approved_at,
       queue,
+      noLongerAttended: unattended.has(r.k_visit),
     };
   });
 
-  const attendance = await readAttendance(db, signoff, {
+  const window = localDayWindowUtc(day, signoff.timeZone);
+  const { attendance, needed } = await readAttendance(db, signoff, {
     day,
+    window,
     kBusiness,
     haveVisits: new Set(visits),
   });
@@ -202,6 +261,8 @@ export async function notifySignoffDigest(
     day,
     attendance,
     lessons,
+    webhooks: await readWebhooks(db, { window, kBusiness, needed }),
+    formsSent: await readFormsSent(db, { window, kBusiness }),
     requireApproval: signoff.requireApproval,
   });
 
@@ -227,15 +288,76 @@ export async function notifySignoffDigest(
   };
 }
 
+type Window = { readonly from: string; readonly to: string };
+
+/** "2026-12-17 4:30 PM" - a lesson of any day, so the date is always there. */
+function whenOf(dtlLocal: string | null): string {
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})/.exec(dtlLocal ?? '');
+  if (m === null) return 'time not known';
+  const hour = Number(m[2]);
+  return `${String(m[1])} ${String(hour % 12 === 0 ? 12 : hour % 12)}:${String(m[3])} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+/**
+ * Names by uid. One that cannot be resolved is still reported, by its id - the
+ * lesson is on the list either way.
+ */
+async function namesOf(db: SupabaseClient, uids: readonly string[]): Promise<Map<string, string>> {
+  const unique = [...new Set(uids)];
+  const out = new Map(unique.map((uid) => [uid, `student ${uid}`]));
+  for (let i = 0; i < unique.length; i += KEYS_PER_READ) {
+    try {
+      const people = await db.select<{
+        uid: string;
+        first_name: string | null;
+        last_name: string | null;
+      }>(
+        'person',
+        `uid=in.(${unique.slice(i, i + KEYS_PER_READ).join(',')})` +
+          '&select=uid,first_name,last_name&limit=100',
+      );
+      for (const p of people) {
+        const name = [p.first_name, p.last_name]
+          .map((n) => (n ?? '').trim())
+          .filter((n) => n.length > 0)
+          .join(' ');
+        if (name.length > 0) out.set(p.uid, name);
+      }
+    } catch {
+      // The ids stand.
+    }
+  }
+  return out;
+}
+
+async function sessionsOf(db: SupabaseClient, kPeriods: readonly string[]): Promise<SessionInfo[]> {
+  const unique = [...new Set(kPeriods)];
+  const out: SessionInfo[] = [];
+  for (let i = 0; i < unique.length; i += KEYS_PER_READ) {
+    out.push(
+      ...(await db.selectAll<SessionInfo>(
+        'session',
+        `k_period=in.(${unique.slice(i, i + KEYS_PER_READ).join(',')})` +
+          '&select=k_period,dt_start_utc,dtl_start_local,text_title,session_kind,updated_at' +
+          '&order=k_period.asc,dt_start_utc.asc',
+      )),
+    );
+  }
+  return out;
+}
+
 /**
  * Attendance WellnessLiving sent for the day, split into the part that needs a
  * sign-off and the part that does not.
  *
- * A STUDENT OUTSIDE THE ELIGIBLE GROUP IS NOT A FAULT - most of the difference
- * between "attendance received" and "sign-off rows" is exactly that, and
- * reporting the raw difference as missing work would cry wolf every day. What
- * is a fault is an ELIGIBLE student whose lesson produced no row: the sync
- * dropped it, and nothing else in the system would ever mention it.
+ * NEITHER A STUDENT OUTSIDE THE GROUP NOR A CLASS THAT NEEDS NO FORM IS A FAULT.
+ * Reporting the raw difference between "attendance received" and "sign-off rows"
+ * as missing work would cry wolf every day. What is a fault is a lesson that
+ * needs a form and has no row: nothing else in the system would mention it.
+ *
+ * A RESCHEDULED LESSON COUNTS ON ITS CURRENT DAY ONLY. Its old date keeps an
+ * attended row for ever (see currentVisits), and on 15 and 17 Dec 2026 the first
+ * version of this reported two such rows as lessons with no sign-off.
  *
  * A failed read returns `received: null`, which the digest prints as not
  * available. Substituting the sign-off count here would produce a number that
@@ -246,77 +368,258 @@ async function readAttendance(
   signoff: SignoffConfig,
   opts: {
     readonly day: string;
+    readonly window: Window;
     readonly kBusiness: string;
     readonly haveVisits: ReadonlySet<string>;
   },
-): Promise<{
-  readonly received: number | null;
-  readonly ineligible: number;
-  readonly eligibleWithoutRow: readonly string[];
-}> {
-  const empty = { received: null, ineligible: 0, eligibleWithoutRow: [] as string[] };
-  let window: { from: string; to: string };
+): Promise<{ attendance: DigestAttendance; needed: NeededLesson[] | null }> {
+  const none = { received: null, ineligible: 0, otherClass: 0, eligibleWithoutRow: [] };
+  let received: number | null = null;
   try {
-    window = localDayWindowUtc(opts.day, signoff.timeZone);
-  } catch {
-    return empty;
-  }
-
-  let attended: AttendanceRow[];
-  try {
-    attended = await db.select<AttendanceRow>(
+    const stored = await db.selectAll<AttendanceRow>(
       'attendance',
       `k_business=eq.${opts.kBusiness}&id_visit=eq.${ID_VISIT_ATTENDED}` +
-        `&dt_start_utc=gte.${window.from}&dt_start_utc=lt.${window.to}` +
-        '&select=uid,k_visit&order=dt_start_utc.asc&limit=1000',
+        `&dt_start_utc=gte.${opts.window.from}&dt_start_utc=lt.${opts.window.to}` +
+        '&select=uid,k_visit,k_period,dt_start_utc&order=dt_start_utc.asc,k_period.asc,uid.asc',
     );
-  } catch {
-    return empty;
-  }
+    const current = await currentVisits(
+      db,
+      stored.flatMap((a) => (a.k_visit === null ? [] : [a.k_visit])),
+    );
+    const attended = stored.filter((a) => {
+      const now = a.k_visit === null ? undefined : current.get(a.k_visit);
+      return now === undefined || Date.parse(now.dt_start_utc) === Date.parse(a.dt_start_utc);
+    });
+    received = attended.length;
 
-  let eligible: Set<string>;
-  try {
     const groupKey = await eligibleGroupKey(db, opts.kBusiness, signoff);
-    if (groupKey === null) return { ...empty, received: attended.length };
+    if (groupKey === null) return { attendance: { ...none, received }, needed: null };
     const members = await db.selectAll<{ uid: string }>(
       'member_group_member',
       `k_member_group=eq.${groupKey}&select=uid&order=uid.asc`,
     );
-    eligible = new Set(members.map((m) => m.uid));
-  } catch {
-    return { ...empty, received: attended.length };
-  }
+    const inGroup = new Set(members.map((m) => m.uid));
+    const eligible = attended.filter((a) => inGroup.has(a.uid));
 
-  const missing = attended.filter(
-    (a) => eligible.has(a.uid) && (a.k_visit === null || !opts.haveVisits.has(a.k_visit)),
-  );
-  const ineligible = attended.filter((a) => !eligible.has(a.uid)).length;
+    const key = (kPeriod: string, start: string) => `${kPeriod}|${String(Date.parse(start))}`;
+    const sessions = new Map(
+      (
+        await sessionsOf(
+          db,
+          eligible.map((a) => a.k_period),
+        )
+      ).map((s) => [key(s.k_period, s.dt_start_utc), s]),
+    );
+    const sessionOf = (a: AttendanceRow) => sessions.get(key(a.k_period, a.dt_start_utc));
+    const started = signoff.startDate !== null && opts.day >= signoff.startDate;
+    const needing = eligible.filter((a) => {
+      const title = sessionOf(a)?.text_title ?? null;
+      // A lesson whose title is not stored cannot be ruled out, so it stays in.
+      return started && (title === null || isSignoffClass(title, signoff.classes));
+    });
 
-  // Names, so the list is readable. A uid that cannot be resolved is still
-  // reported - the lesson is missing either way.
-  const names: string[] = [];
-  const uids = [...new Set(missing.map((a) => a.uid))];
-  for (let i = 0; i < uids.length; i += KEYS_PER_READ) {
-    const chunk = uids.slice(i, i + KEYS_PER_READ);
-    try {
-      const people = await db.select<{
-        uid: string;
-        first_name: string | null;
-        last_name: string | null;
-      }>('person', `uid=in.(${chunk.join(',')})&select=uid,first_name,last_name&limit=100`);
-      const byUid = new Map(people.map((p) => [p.uid, p]));
-      for (const uid of chunk) {
-        const p = byUid.get(uid);
-        const name = [p?.first_name, p?.last_name]
-          .map((n) => (n ?? '').trim())
-          .filter((n) => n.length > 0)
-          .join(' ');
-        names.push(name.length > 0 ? name : `student ${uid}`);
-      }
-    } catch {
-      for (const uid of chunk) names.push(`student ${uid}`);
+    // Its row may sit under another day, so ask by visit before calling it missing.
+    const unmatched = needing.filter((a) => a.k_visit === null || !opts.haveVisits.has(a.k_visit));
+    const elsewhere = new Set<string>();
+    const ask = unmatched.flatMap((a) => (a.k_visit === null ? [] : [a.k_visit]));
+    for (let i = 0; i < ask.length; i += KEYS_PER_READ) {
+      const found = await db.select<{ k_visit: string }>(
+        'lesson_signoff',
+        `k_visit=in.(${ask.slice(i, i + KEYS_PER_READ).join(',')})&select=k_visit&limit=100`,
+      );
+      for (const f of found) elsewhere.add(f.k_visit);
     }
-  }
+    const missing = new Set(
+      unmatched.filter((a) => a.k_visit === null || !elsewhere.has(a.k_visit)),
+    );
 
-  return { received: attended.length, ineligible, eligibleWithoutRow: names };
+    const names = await namesOf(
+      db,
+      needing.map((a) => a.uid),
+    );
+    const label = (a: AttendanceRow): string => {
+      const s = sessionOf(a);
+      const title = s?.text_title ?? 'class not known';
+      return `${names.get(a.uid) ?? a.uid}, ${whenOf(s?.dtl_start_local ?? null)}, ${title}`;
+    };
+    return {
+      attendance: {
+        received,
+        ineligible: attended.length - eligible.length,
+        otherClass: eligible.length - needing.length,
+        eligibleWithoutRow: [...missing].map(label),
+      },
+      needed: needing.map((a) => ({
+        // Class bookings are not on the webhook topics we act on.
+        kAppointment: sessionOf(a)?.session_kind === 'class' ? null : a.k_period,
+        uid: a.uid,
+        label: label(a),
+      })),
+    };
+  } catch {
+    return { attendance: { ...none, received }, needed: null };
+  }
+}
+
+/**
+ * Every form emailed during the day, whatever day its lesson was: an admin
+ * approving last week's lessons today sends them today.
+ */
+async function readFormsSent(
+  db: SupabaseClient,
+  opts: { readonly window: Window; readonly kBusiness: string },
+): Promise<string[] | null> {
+  try {
+    const rows = await db.selectAll<SentRow>(
+      'lesson_signoff',
+      `k_business=eq.${opts.kBusiness}` +
+        `&sent_at=gte.${opts.window.from}&sent_at=lt.${opts.window.to}` +
+        '&select=student_name,dtl_start_local,class_title,sent_to&order=sent_at.asc,id.asc',
+    );
+    return rows.map(
+      (r) =>
+        `${r.student_name ?? 'name not recorded'}, ${whenOf(r.dtl_start_local)}, ${r.class_title}` +
+        (r.sent_to === null ? '' : ' (sent to a chosen address, not to the parent)'),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** Outcomes that say a sign-off exists for the lesson. */
+const SIGNOFF_MADE = new Set(['sent', 'awaiting-approval', 'held', 'already-done']);
+
+/**
+ * One lesson's outcome from its deliveries, oldest first: the LAST one, because
+ * WL sends a delivery per change and the last describes the lesson as it is. One
+ * exception: 'not-eligible' after a form was dealt with only means "already
+ * done", and would hide what actually happened.
+ */
+export function standingOutcome<T extends { readonly outcome: string | null }>(
+  deliveries: readonly T[],
+): T | undefined {
+  let standing: T | undefined;
+  for (const d of deliveries) {
+    const settled = SIGNOFF_MADE.has(standing?.outcome ?? '');
+    if (d.outcome === 'not-eligible' && settled) continue;
+    standing = d;
+  }
+  return standing;
+}
+
+/**
+ * The day's webhook deliveries (0092), one line per lesson.
+ *
+ * RETURNS NULL WHEN IT CANNOT READ THEM, which includes a database without 0092:
+ * the digest then says "not available". Zero would be a claim.
+ */
+async function readWebhooks(
+  db: SupabaseClient,
+  opts: {
+    readonly window: Window;
+    readonly kBusiness: string;
+    readonly needed: readonly NeededLesson[] | null;
+  },
+): Promise<DigestWebhooks | null> {
+  const { window, kBusiness, needed } = opts;
+  try {
+    const rows = await db.selectAll<DeliveryRow>(
+      'wl_webhook_delivery',
+      `k_business=eq.${kBusiness}&received_at=gte.${window.from}&received_at=lt.${window.to}` +
+        '&select=k_appointment,uid,outcome,reason&order=received_at.asc,id.asc',
+    );
+    const byLesson = new Map<string, DeliveryRow[]>();
+    for (const r of rows) {
+      if (r.k_appointment === null || r.uid === null) continue;
+      const k = `${r.k_appointment}|${r.uid}`;
+      byLesson.set(k, [...(byLesson.get(k) ?? []), r]);
+    }
+
+    // The appointment's current date, by the rule currentVisits uses.
+    const sessions = new Map<string, SessionInfo>();
+    const keyed = [...byLesson.values()].flat();
+    for (const s of await sessionsOf(
+      db,
+      keyed.map((r) => r.k_appointment ?? ''),
+    )) {
+      const held = sessions.get(s.k_period);
+      if (
+        held === undefined ||
+        Date.parse(s.updated_at ?? '') > Date.parse(held.updated_at ?? '')
+      ) {
+        sessions.set(s.k_period, s);
+      }
+    }
+    const names = await namesOf(
+      db,
+      keyed.map((r) => r.uid ?? ''),
+    );
+    const lessons: DigestWebhookLesson[] = [...byLesson.values()].flatMap((deliveries) => {
+      const d = standingOutcome(deliveries);
+      if (d === undefined) return [];
+      const s = sessions.get(d.k_appointment ?? '');
+      const lesson =
+        s === undefined
+          ? `appointment ${String(d.k_appointment)} (not stored yet)`
+          : `${whenOf(s.dtl_start_local)}, ${s.text_title ?? 'class not known'}`;
+      return [
+        {
+          label: `${names.get(d.uid ?? '') ?? 'student not known'}, ${lesson}`,
+          outcome: d.outcome,
+          reason: d.reason,
+        },
+      ];
+    });
+
+    return {
+      deliveries: rows.length,
+      aboutNoLesson: rows.length - keyed.length,
+      lessons,
+      attendedWithout:
+        needed === null ? null : await attendedWithoutWebhook(db, { window, kBusiness, needed }),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The day's lessons no delivery arrived for, from the start of the day until now:
+ * staff may mark a lesson a day late, and a retry can come later still. An earlier
+ * delivery is the booking and says nothing about attendance.
+ *
+ * NULL UNTIL RECORDING COVERS THE WHOLE DAY. On the day 0092 goes live every
+ * morning lesson has no record, and calling those "no webhook" would be false.
+ */
+async function attendedWithoutWebhook(
+  db: SupabaseClient,
+  opts: {
+    readonly window: Window;
+    readonly kBusiness: string;
+    readonly needed: readonly NeededLesson[];
+  },
+): Promise<string[] | null> {
+  const { window, kBusiness, needed } = opts;
+  const first = await db.select<{ received_at: string }>(
+    'wl_webhook_delivery',
+    `k_business=eq.${kBusiness}&select=received_at&order=received_at.asc&limit=1`,
+  );
+  const since = first[0]?.received_at;
+  if (since === undefined || Date.parse(since) > Date.parse(window.from)) return null;
+
+  const lessons = needed.filter((n) => n.kAppointment !== null);
+  const heard = new Set<string>();
+  const keys = [...new Set(lessons.map((n) => n.kAppointment ?? ''))];
+  for (let i = 0; i < keys.length; i += KEYS_PER_READ) {
+    const rows = await db.selectAll<DeliveryRow>(
+      'wl_webhook_delivery',
+      `k_business=eq.${kBusiness}&received_at=gte.${window.from}` +
+        `&k_appointment=in.(${keys.slice(i, i + KEYS_PER_READ).join(',')})` +
+        '&select=k_appointment,uid&order=received_at.asc,id.asc',
+    );
+    for (const r of rows) heard.add(`${String(r.k_appointment)}|${String(r.uid)}`);
+  }
+  return lessons
+    .filter((n) => !heard.has(`${String(n.kAppointment)}|${n.uid}`))
+    .map((n) => n.label);
 }

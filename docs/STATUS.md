@@ -1,7 +1,7 @@
 # Status and plan
 
 Last updated **21 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 21 Dec update covers the webhook-unstored-appointment entry under "In progress" only. The 18 Dec update covers the never-emailed-lessons entry under "In progress" only. The 17 Dec update covers the sync-reliability entry under "In progress" only. The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
+than none, because it is believed. (The 21 Dec update covers the webhook-unstored-appointment, rescheduled-date and webhook-digest entries under "In progress" only. The 18 Dec update covers the never-emailed-lessons entry under "In progress" only. The 17 Dec update covers the sync-reliability entry under "In progress" only. The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
 the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
@@ -34,6 +34,33 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 number — the thing the project is named for — has not been written. See "Not
 started" below.
 
+
+### The daily digest reports webhooks too, 21 Dec 2026 - written, `0092` not applied, not deployed
+
+Asked for: how many webhooks arrived and for which lessons, which forms went out, and why
+anything is missing. The digest (task 049) had only the last part. Now: every verified
+delivery is stored (`wl_webhook_delivery`, 0092) with its outcome; the email lists them,
+the forms emailed that day whatever the lesson's date, attended lessons no webhook arrived
+for, and lessons WL has since un-attended; and it says in one line whether every attended
+lesson that needs a form has a record. It goes out at 05:15 UTC, just after the studio's
+midnight, instead of 13:00.
+
+**To turn on, in order:** apply 0092; merge and deploy; set the `SIGNOFF_DIGEST_TO` secret
+in GitHub. Webhook figures start from the deploy; until a whole day is recorded the email
+says "not available" for attended lessons with no webhook.
+
+### Rescheduled lessons carried the wrong date on the form, 21 Dec 2026 - fixed in code, not deployed
+
+A moved lesson keeps its old `attendance` row, and the sign-off read either one. Checked
+against WL: 6 of 11 were wrong. Three were already emailed - visits `798630181`,
+`726277797`, `726277517` - **and are left for the studio to decide on**. Three are waiting for
+approval - `744782993`, `810393549`, `743071105` - and the first sign-off pass after the
+deploy rewrites them; **do not approve them before that**. A lesson moved after its row was
+written is now refused at release (`date-changed`) until it is rewritten. The portal has no
+wording for that result yet. Same cause: the digest called two old dates "no sign-off was
+created" (15 and 17 Dec). See DATA-MODEL for the measurement.
+
+**Open:** the old rows still say attended, and whether royalties count them is not checked.
 
 ### The webhook waited for the sync when a lesson was not stored yet, 21 Dec 2026 - fixed in code, not deployed
 

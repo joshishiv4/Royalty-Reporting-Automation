@@ -60,10 +60,14 @@ interface SignoffRow {
   readonly fi_title: string | null;
   readonly sent_to: string | null;
   readonly skip_reason: string | null;
+  readonly dt_start_utc: string;
 }
+
+const LESSON_START = '2026-11-24T22:30:00+00:00';
 
 function row(over: Partial<SignoffRow> = {}): SignoffRow {
   return {
+    dt_start_utc: LESSON_START,
     id: LESSON_ID,
     k_visit: 'v1',
     uid: 'stu',
@@ -95,6 +99,8 @@ interface World {
   readonly signoff: readonly SignoffRow[];
   /** `id_visit` '3' is attended; anything else, or absent, is not. */
   readonly attendance: Readonly<Record<string, string | null>>;
+  /** Where the lesson is NOW, when it was rescheduled after the row was written. */
+  readonly movedTo?: string;
   readonly parents: Readonly<Record<string, ParentMapping>>;
   /** `public.person` by uid, so the queue's parent name has somewhere to come from. */
   readonly people: Readonly<
@@ -156,7 +162,9 @@ function fakeDb(w: World) {
     if (table === 'attendance') {
       const k = eq(q, 'k_visit') ?? '';
       const id = w.attendance[k];
-      return id === undefined ? [] : [{ id_visit: id }];
+      return id === undefined
+        ? []
+        : [{ k_visit: k, id_visit: id, dt_start_utc: w.movedTo ?? LESSON_START }];
     }
     if (table === 'person') {
       const p = w.people[eq(q, 'uid') ?? ''];
@@ -296,6 +304,17 @@ describe('releaseApprovedLesson - re-checks at send time', () => {
     expect(await release(db, smtp)).toEqual({ kind: 'not-attended' });
     expect(sent).toEqual([]);
     // Nothing rewritten: WL may mark it attended again, and the approval stands.
+    expect(updates).toEqual([]);
+  });
+
+  // The form prints the row's date, so a moved lesson must wait for the rewrite.
+  it('does not send a lesson that was rescheduled after the row was written', async () => {
+    const { db, updates } = fakeDb(world({ movedTo: '2026-11-26T22:30:00+00:00' }));
+    const { smtp, sent } = fakeSmtp();
+    expect(await releaseApprovedLesson(db, smtp, SIGNOFF, LESSON_ID, NOW)).toEqual({
+      kind: 'date-changed',
+    });
+    expect(sent).toEqual([]);
     expect(updates).toEqual([]);
   });
 

@@ -431,8 +431,8 @@ async function main(argv: readonly string[]): Promise<number> {
       /**
        * The end-of-day sign-off report (task 049).
        *
-       * YESTERDAY, NOT TODAY, BY DEFAULT. Run at 6am for the day just gone, a
-       * digest of "today" would be an empty page every morning. The day is
+       * YESTERDAY, NOT TODAY, BY DEFAULT. Run just after midnight, a
+       * digest of "today" would be an empty page every time. The day is
        * resolved in STUDIO time, not the runner's: a GitHub runner is on UTC,
        * and a studio evening lesson belongs to the day the studio had, not the
        * day London was having.

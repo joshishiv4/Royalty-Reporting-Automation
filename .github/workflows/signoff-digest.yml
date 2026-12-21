@@ -18,13 +18,16 @@ name: signoff-digest
 # and running it while the sync is off mails the same backlog every day until
 # the reader stops opening it.
 #
-# 13:00 UTC: morning in New York, so the studio reads yesterday's report before
-# the day's lessons start. The command defaults to YESTERDAY in studio time, not
-# the runner's UTC today - a GitHub runner's calendar is not the studio's.
+# 05:15 UTC: just after midnight in New York (00:15 in winter, 01:15 in summer),
+# so the report covers the whole studio day and is waiting first thing. Any
+# earlier and the winter run would still be inside the day it reports. GitHub may
+# start it late - hours late at worst - and that only delays the mail: the
+# command defaults to YESTERDAY in studio time, not the runner's UTC today, and
+# that answer is the same all day.
 
 on:
   schedule:
-    - cron: '0 13 * * *'
+    - cron: '15 5 * * *'
   workflow_dispatch:
     inputs:
       day:

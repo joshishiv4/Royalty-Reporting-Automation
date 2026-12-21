@@ -95,3 +95,12 @@ re-enabled means mailing the same backlog every morning until it is ignored.
   `_not_acted` / `_rejected` are log lines on Vercel only; nothing persists a
   delivery. A received-vs-acted funnel needs a table first - noted as a follow-up,
   not faked from what is in the database.
+
+### 2026-12-21 (phase 2: webhooks and coverage)
+
+- Built: `0092`, `src/sync/wl-webhook-record.ts`, the record in the webhook route, the new
+  sections in `signoff-digest.ts` and their reads in `signoff-day.ts`; cron moved to 05:15 UTC.
+- Fixed first: `currentVisit(s)` in `lesson-signoff.ts`. Live, read-only: right on 36 of 36
+  rescheduled visits; the digest for 15-18 Dec now reports 0 missing (was 1 on 15 and 17 Dec)
+  and one no-longer-attended lesson on 15 and 16 Dec.
+- NOT done: 0092 applied, deployed, `SIGNOFF_DIGEST_TO` set, portal wording for `date-changed`.

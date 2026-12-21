@@ -11,6 +11,7 @@ import { localDayWindowUtc } from '../src/notify/signoff-day.js';
 const NO_ATTENDANCE: DigestAttendance = {
   received: 0,
   ineligible: 0,
+  otherClass: 0,
   eligibleWithoutRow: [],
 };
 
@@ -34,6 +35,8 @@ function day(over: Partial<DigestDay> = {}): DigestDay {
     day: '2026-12-17',
     attendance: NO_ATTENDANCE,
     lessons: [],
+    webhooks: null,
+    formsSent: [],
     requireApproval: false,
     ...over,
   };
@@ -150,7 +153,7 @@ describe('a lesson waiting for an admin is not a lesson nothing tried', () => {
       day({
         lessons: [lesson({ approved_at: null })],
         requireApproval: true,
-        attendance: { received: 1, ineligible: 0, eligibleWithoutRow: [] },
+        attendance: { ...NO_ATTENDANCE, received: 1, ineligible: 0, eligibleWithoutRow: [] },
       }),
     );
     expect(digest.subject).toContain('waiting for approval');
@@ -195,7 +198,12 @@ describe('attendance that produced no sign-off', () => {
   it('separates an ineligible student from a lesson that went missing', () => {
     const digest = buildSignoffDigest(
       day({
-        attendance: { received: 10, ineligible: 7, eligibleWithoutRow: ['Vincent Perri'] },
+        attendance: {
+          ...NO_ATTENDANCE,
+          received: 10,
+          ineligible: 7,
+          eligibleWithoutRow: ['Vincent Perri'],
+        },
         lessons: [lesson({ status: 'signed' })],
       }),
     );
@@ -210,7 +218,7 @@ describe('attendance that produced no sign-off', () => {
   it('says the figure is unavailable rather than inventing one', () => {
     const digest = buildSignoffDigest(
       day({
-        attendance: { received: null, ineligible: 0, eligibleWithoutRow: [] },
+        attendance: { ...NO_ATTENDANCE, received: null, ineligible: 0, eligibleWithoutRow: [] },
         lessons: [lesson({ status: 'signed' })],
       }),
     );
@@ -224,7 +232,7 @@ describe('when it sends', () => {
   it('sends on a clean day that had lessons', () => {
     const digest = buildSignoffDigest(
       day({
-        attendance: { received: 1, ineligible: 0, eligibleWithoutRow: [] },
+        attendance: { ...NO_ATTENDANCE, received: 1, ineligible: 0, eligibleWithoutRow: [] },
         lessons: [lesson({ status: 'signed' })],
       }),
     );
@@ -239,7 +247,7 @@ describe('when it sends', () => {
   it('never claims the parent received anything', () => {
     const digest = buildSignoffDigest(
       day({
-        attendance: { received: 1, ineligible: 0, eligibleWithoutRow: [] },
+        attendance: { ...NO_ATTENDANCE, received: 1, ineligible: 0, eligibleWithoutRow: [] },
         lessons: [lesson({ status: 'sent', sent_at: '2026-12-17T20:00:00Z' })],
       }),
     );
@@ -249,7 +257,7 @@ describe('when it sends', () => {
   it('keeps sids, status codes and trace ids out of the body', () => {
     const digest = buildSignoffDigest(
       day({
-        attendance: { received: 1, ineligible: 0, eligibleWithoutRow: [] },
+        attendance: { ...NO_ATTENDANCE, received: 1, ineligible: 0, eligibleWithoutRow: [] },
         lessons: [lesson({ queue: { state: 'dead', attempt_count: 3 } })],
       }),
     );
@@ -293,5 +301,88 @@ describe('the studio-local day', () => {
 
   it('refuses a day it cannot read', () => {
     expect(() => localDayWindowUtc('17-12-2026', 'America/New_York')).toThrow();
+  });
+});
+
+describe("webhooks, in the reader's words", () => {
+  const webhooks = {
+    deliveries: 5,
+    aboutNoLesson: 1,
+    lessons: [
+      { label: 'Ann, 4 PM', outcome: 'awaiting-approval', reason: null },
+      { label: 'Bob, 5 PM', outcome: 'held', reason: 'no-parent' },
+      { label: 'Cat, 6 PM', outcome: 'not-attended', reason: '1' },
+      { label: 'Dan, 7 PM', outcome: null, reason: null },
+    ],
+    attendedWithout: ['Eve, 8 PM'],
+  };
+
+  it('says how many arrived, for which lessons, and what came of each', () => {
+    const { text, counts } = buildSignoffDigest(day({ webhooks }));
+    expect(counts).toMatchObject({ webhookDeliveries: 5, webhookLessons: 4 });
+    expect(text).toContain('5 received, about 4 lessons');
+    expect(text).toContain('added to the approval queue - 1:\n  - Ann, 4 PM');
+    expect(text).toContain('held - no parent is mapped to the student - 1:\n  - Bob, 5 PM');
+    expect(text).toContain('booked, not attended yet - 1:\n  - Cat, 6 PM');
+    expect(text).toContain('did not finish');
+    expect(text).toContain('something other than a lesson: 1');
+  });
+
+  // The sync covers these: late, not lost. So not "need attention".
+  it('names attended lessons with no webhook without calling them a problem', () => {
+    const digest = buildSignoffDigest(day({ webhooks }));
+    expect(digest.text).toContain('ATTENDED, BUT NO WEBHOOK ARRIVED (1)');
+    expect(digest.text).toContain('Eve, 8 PM');
+    expect(digest.subject).not.toContain('need attention');
+  });
+
+  it('never prints zero for a figure it could not read', () => {
+    const digest = buildSignoffDigest(day({ webhooks: null, formsSent: null }));
+    expect(digest.text).toContain('WEBHOOKS FROM WELLNESSLIVING: not available');
+    expect(digest.text).toContain('Forms emailed today: not available');
+    expect(
+      buildSignoffDigest(day({ webhooks: { ...webhooks, attendedWithout: null } })).text,
+    ).toContain('Attended lessons with no webhook: not available');
+  });
+
+  it('mails on a day with webhooks but no lessons', () => {
+    expect(buildSignoffDigest(day({ webhooks })).send).toBe(true);
+  });
+});
+
+describe('did it cover every lesson', () => {
+  const attended = { ...NO_ATTENDANCE, received: 2 };
+
+  it('says so in one line, either way', () => {
+    const all = buildSignoffDigest(day({ attendance: attended, lessons: [lesson()] }));
+    expect(all.text).toContain('Every attended lesson that needs a form has a sign-off record.');
+    const gap = buildSignoffDigest(
+      day({ attendance: { ...attended, eligibleWithoutRow: ['Ann'] }, lessons: [lesson()] }),
+    );
+    expect(gap.text).toContain('MISSING a sign-off record: 1');
+    expect(gap.text).toContain('Lessons needing a sign-off: 2');
+    expect(gap.text).not.toContain('Every attended lesson');
+  });
+
+  it('makes no claim when attendance could not be read', () => {
+    const { text } = buildSignoffDigest(
+      day({ attendance: { ...NO_ATTENDANCE, received: null }, lessons: [lesson()] }),
+    );
+    expect(text).not.toContain('Every attended lesson');
+  });
+
+  it('lists the forms emailed today', () => {
+    const { text } = buildSignoffDigest(day({ formsSent: ['Ann, 2026-12-09 4:30 PM'] }));
+    expect(text).toContain('FORMS EMAILED TODAY (1)\n\n  - Ann, 2026-12-09 4:30 PM');
+  });
+
+  // Approving one, or mapping its parent, would be work on a lesson that did not happen.
+  it('takes an un-attended lesson out of the approval and held lists', () => {
+    const gone = { noLongerAttended: true, approved_at: null };
+    expect(outcomeOf(lesson(gone), true)).toBe('no-longer-attended');
+    expect(outcomeOf(lesson({ ...gone, status: 'skipped' }), true)).toBe('no-longer-attended');
+    // Already sent or signed: that happened, and stays reported.
+    expect(outcomeOf(lesson({ ...gone, status: 'sent' }), true)).toBe('awaiting-signature');
+    expect(outcomeOf(lesson({ ...gone, status: 'signed' }), true)).toBe('signed');
   });
 });
