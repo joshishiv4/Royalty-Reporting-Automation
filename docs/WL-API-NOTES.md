@@ -830,6 +830,17 @@ accepted with `scheme: "sha256-hex-text/without-meta-php"`:
 `wlSignatureScheme` now accepts exactly these two schemes; the other five candidates are
 gone.
 
+**An appointment we have not stored can be found by `uid`** (measured 21 Dec 2026,
+read-only, 50 SDC students). `page/list` with `{ uid }` plus `{ uid, is_past: 1,
+dtu_start, dtu_end }` gave 322 visits: no visit in both halves, and all 322 already in
+`attendance`. For 15 of 15 recent ones the list's `id_visit` and `dtu_date` equalled the
+element's. The list sends `k_visit` as a **number** and carries **no `k_appointment`**,
+so the element must be read to know which appointment a visit is. **Cancelled visits
+(`id_visit` 6) are not listed at all** (2 of 2 looked for). The webhook uses this when
+`attendance` has no row. **Not measured:** how soon after a booking or an attendance
+change the list shows it; `not-stored-yet` with `reason: "not-in-wl-list"` on an
+attended lesson would be the sign that it lags.
+
 **A sync gap, found and not yet explained.** For uid `34064623`, October 2026:
 WL's Attendance History shows 12 attended appointments, this database held 11.
 The missing visit (`k_visit 793205237`, 17 Oct 13:00 local, "Live Performance

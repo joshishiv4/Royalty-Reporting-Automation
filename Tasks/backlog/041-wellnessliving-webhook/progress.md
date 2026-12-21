@@ -155,3 +155,7 @@ None for stage 1. Stage 2 waits on stage 1's answer: do `Schedule` events fire f
   Nothing undone; reminders stop (`not-attended`, count kept); sheet and month-end email
   flag it ("Not attended", not counted as unsigned). Shared check `noLongerAttended`
   (flags only when a row exists and none is attended). 8 tests; 11 mutations caught.
+- 21 Dec (`features/HRRAFEBAV-197`): an appointment not stored yet is looked up in WL
+  (`findVisitInWl`) instead of being left to the sync. Trap 3's "unless a probe finds a
+  way to get its period" is answered: `page/list` by `uid`, then `page/element`. 11 new
+  processing tests and 1 for the body's time; not deployed. Open: how soon WL's list shows a new visit.

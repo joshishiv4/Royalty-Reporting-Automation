@@ -1,7 +1,7 @@
 # Status and plan
 
-Last updated **18 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 18 Dec update covers the never-emailed-lessons entry under "In progress" only. The 17 Dec update covers the sync-reliability entry under "In progress" only. The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
+Last updated **21 Dec 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 21 Dec update covers the webhook-unstored-appointment entry under "In progress" only. The 18 Dec update covers the never-emailed-lessons entry under "In progress" only. The 17 Dec update covers the sync-reliability entry under "In progress" only. The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
 the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
@@ -34,6 +34,25 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 number — the thing the project is named for — has not been written. See "Not
 started" below.
 
+
+### The webhook waited for the sync when a lesson was not stored yet, 21 Dec 2026 - fixed in code, not deployed
+
+The webhook finds a visit through its stored `attendance` row. An appointment booked since
+the last sync has none, so the delivery ended `not-stored-yet` and the lesson waited for
+the sync - the wait the webhook exists to remove. It is not an hour either:
+`client_session_sync` started at 00:59, 06:22, 13:21, 18:24 and 22:26 UTC on 20 Dec.
+
+Now the client's visits are listed from WL by `uid` and the one whose element carries the
+delivery's `k_appointment` is stored and handled as usual. Bookings fire deliveries too, so
+a new lesson is normally stored when it is booked. No migration; the approval gate is
+unchanged. **Dry run on live data, every write blocked:** 8 stored visits hidden one at a
+time, the 6 booked or attended ones found in 3 WL calls and about 3 s; the 2 misses were
+cancelled lessons, which WL does not list and which need no sign-off.
+
+**Still the sync's:** a student or SDC membership not stored yet. **Not measured:** how
+soon WL's list shows a change after its webhook fires. After deploying, book a test lesson
+for an SDC student, mark it attended, and read `wl_webhook_acted`; `not-in-wl-list` there
+would mean the list lags and a short retry is needed.
 
 ### Nobody was told that 259 lessons were never emailed, 18 Dec 2026 - digest written, not deployed, `SIGNOFF_DIGEST_TO` not set
 

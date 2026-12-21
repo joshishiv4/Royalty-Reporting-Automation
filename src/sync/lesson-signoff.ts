@@ -610,6 +610,27 @@ export async function eligibleGroupKey(
 }
 
 /**
+ * Is this student in the eligible group, as last synced? Shared by
+ * isSignoffCandidate and the webhook, which asks it BEFORE spending WL calls on
+ * an appointment that is not stored yet.
+ */
+export async function isEligibleMember(
+  db: SupabaseClient,
+  kBusiness: string,
+  signoff: SignoffConfig,
+  uid: string,
+): Promise<boolean> {
+  const groupKey = await eligibleGroupKey(db, kBusiness, signoff);
+  if (groupKey === null) return false;
+  // Checked in code as well as in the query: the row must be THIS group's.
+  const membership = await db.select<{ k_member_group: string }>(
+    'member_group_member',
+    `k_member_group=eq.${groupKey}&uid=eq.${uid}&select=k_member_group&limit=1`,
+  );
+  return membership.some((m) => m.k_member_group === groupKey);
+}
+
+/**
  * THE DATE AND CLASS RULES, WRITTEN ONCE. Both the hourly pass
  * (lessonSignoffCandidates) and the WellnessLiving webhook (isSignoffCandidate)
  * decide through this, so the two paths cannot drift apart (task 041, trap 1).
@@ -651,14 +672,7 @@ export async function isSignoffCandidate(
   const a = attendance[0];
   if (a === undefined || a.id_visit !== ID_VISIT_ATTENDED) return false;
 
-  const groupKey = await eligibleGroupKey(db, kBusiness, signoff);
-  if (groupKey === null) return false;
-  // Checked in code as well as in the query: the row must be THIS group's.
-  const membership = await db.select<{ k_member_group: string }>(
-    'member_group_member',
-    `k_member_group=eq.${groupKey}&uid=eq.${a.uid}&select=k_member_group&limit=1`,
-  );
-  if (!membership.some((m) => m.k_member_group === groupKey)) return false;
+  if (!(await isEligibleMember(db, kBusiness, signoff, a.uid))) return false;
 
   const existing = await db.select<{ status: string }>(
     'lesson_signoff',

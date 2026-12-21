@@ -6,6 +6,7 @@ import { wlDate } from '../src/sync/writer.js';
 import {
   appointmentRef,
   isAppointmentTopic,
+  MAX_VISIT_READS,
   processAppointmentEvent,
   type SignoffLock,
   signoffJobLock,
@@ -313,14 +314,6 @@ describe('processAppointmentEvent - nothing is sent', () => {
     expect(t.events).toEqual([]);
   });
 
-  // Booked and attended between two syncs: the hourly sync stores and sends it.
-  it('an appointment not stored yet is left to the hourly sync, WL not called', async () => {
-    const t = setup({ tables: world({ attendance: [] }) });
-    expect(await processAppointmentEvent(t.deps, t.ref)).toEqual({ kind: 'not-stored-yet' });
-    expect(t.calls).toEqual([]);
-    expect(t.sent).toEqual([]);
-  });
-
   it('a student who is not in SDC Clients', async () => {
     const t = setup({
       tables: world({ member_group_member: [{ k_member_group: 'g-fi', uid: UID }] }),
@@ -363,7 +356,206 @@ describe('processAppointmentEvent - nothing is sent', () => {
   });
 });
 
-describe('appointmentRef - the only two things read from the body', () => {
+/**
+ * Booked since the last sync: no attendance row. WL's own list of the client's
+ * visits is searched for it, instead of making the parent wait for the sync.
+ */
+describe('processAppointmentEvent - an appointment not stored yet', () => {
+  const LIST = '/v1/schedule/page/list';
+  const ELEMENT = '/v1/schedule/page/element';
+
+  interface Listed {
+    /** A number, as the live list sends it (measured 21 Dec 2026). */
+    readonly k_visit: number;
+    readonly dtu_date: string;
+    readonly k_appointment: string;
+  }
+  const OURS: Listed = { k_visit: 900000001, dtu_date: DT_GLOBAL, k_appointment: K_APPOINTMENT };
+  const other = (n: number, dtu_date: string): Listed => ({
+    k_visit: 910000000 + n,
+    dtu_date,
+    k_appointment: `77${String(n)}`,
+  });
+
+  function unstored(
+    opts: {
+      upcoming?: Listed[];
+      past?: Listed[];
+      tables?: Partial<Record<string, Row[]>>;
+      idVisit?: number;
+    } = {},
+  ) {
+    const t = setup({ tables: world({ attendance: [], session: [], ...opts.tables }) });
+    const upcoming = opts.upcoming ?? [];
+    const past = opts.past ?? [OURS];
+    const calls: Array<{ path: string; query: Record<string, unknown> }> = [];
+    t.deps.wl = {
+      request: (path: string, options: { query?: Record<string, unknown> } = {}) => {
+        const query = options.query ?? {};
+        calls.push({ path, query });
+        const pointers = (query.is_past === 1 ? past : upcoming).map(({ k_visit, dtu_date }) => ({
+          k_visit,
+          dtu_date,
+          id_visit: 1,
+        }));
+        const hit = [...upcoming, ...past].find((v) => String(v.k_visit) === query.k_visit);
+        const body =
+          path === LIST
+            ? { a_visit: Object.fromEntries(pointers.map((p, i) => [String(i), p])) }
+            : {
+                ...element(opts.idVisit ?? 3),
+                k_appointment: hit?.k_appointment,
+                dt_date_global: hit?.dtu_date,
+              };
+        return Promise.resolve({ body, traceId: 't', kLog: null, httpStatus: 200, latencyMs: 1 });
+      },
+    } as unknown as Pick<WlClient, 'request'>;
+    const reads = () => calls.filter((c) => c.path === ELEMENT).map((c) => c.query.k_visit);
+    return { ...t, calls, reads };
+  }
+
+  it('is found in WL, stored, and signed off without waiting for the sync', async () => {
+    const t = unstored();
+    expect(await processAppointmentEvent(t.deps, t.ref)).toEqual({
+      kind: 'signoff',
+      result: { kind: 'sent' },
+    });
+    expect(t.tables.attendance).toHaveLength(1);
+    expect(t.tables.attendance?.[0]).toMatchObject({
+      k_visit: K_VISIT,
+      k_period: K_APPOINTMENT,
+      uid: UID,
+      id_visit: '3',
+    });
+    expect(t.tables.lesson_signoff?.[0]).toMatchObject({ k_visit: K_VISIT, status: 'sent' });
+    expect(t.sent).toHaveLength(1);
+    // Read once: the element that identified the visit is the one stored.
+    expect(t.reads()).toEqual([K_VISIT]);
+  });
+
+  // The endpoint has two modes, and the past one only narrows under dtu_ names.
+  it("asks for the client's upcoming visits AND the recent past ones", async () => {
+    const t = unstored();
+    await processAppointmentEvent(t.deps, t.ref);
+    expect(t.calls.filter((c) => c.path === LIST).map((c) => c.query)).toEqual([
+      { uid: UID },
+      {
+        uid: UID,
+        is_past: 1,
+        dtu_start: '2026-11-11 23:00:00',
+        dtu_end: '2026-11-26 23:00:00',
+      },
+    ]);
+  });
+
+  // A booking fires a delivery too, so the row is there when attendance comes.
+  it('a new booking is stored when it is booked, and nothing is sent', async () => {
+    const t = unstored({ upcoming: [OURS], past: [], idVisit: 1 });
+    expect(await processAppointmentEvent(t.deps, t.ref)).toEqual({
+      kind: 'not-attended',
+      idVisit: '1',
+    });
+    expect(t.tables.attendance?.[0]).toMatchObject({ k_visit: K_VISIT, id_visit: '1' });
+    expect(t.sent).toEqual([]);
+  });
+
+  // The list has no k_appointment: only the element says which visit is which.
+  it("never takes another appointment's visit, and stores nothing", async () => {
+    const t = unstored({ past: [other(1, DT_GLOBAL)] });
+    expect(await processAppointmentEvent(t.deps, t.ref)).toEqual({
+      kind: 'not-stored-yet',
+      reason: 'not-in-wl-list',
+    });
+    expect(t.tables.attendance).toEqual([]);
+    expect(t.sent).toEqual([]);
+  });
+
+  it('does not read visits that are already stored', async () => {
+    const stored = other(1, DT_GLOBAL);
+    const t = unstored({
+      past: [stored, OURS],
+      tables: {
+        attendance: [
+          {
+            k_period: stored.k_appointment,
+            dt_start_utc: DT_START,
+            uid: UID,
+            k_business: K_BUSINESS,
+            k_visit: String(stored.k_visit),
+          },
+        ],
+      },
+    });
+    await processAppointmentEvent(t.deps, t.ref);
+    expect(t.reads()).toEqual([K_VISIT]);
+  });
+
+  // A term booked at once: every delivery sees all the others unstored. The
+  // body's local time (17:30 New York) picks out 22:30 UTC, not 17:30 UTC.
+  it("reads the visit at the body's local time first", async () => {
+    const t = unstored({
+      upcoming: [
+        other(1, '2026-11-25 23:00:00'),
+        other(2, '2026-12-16 17:30:00'),
+        { ...OURS, dtu_date: '2026-12-16 22:30:00' },
+        other(3, '2026-12-23 22:30:00'),
+      ],
+      past: [],
+    });
+    await processAppointmentEvent(t.deps, { ...t.ref, startsLocal: '2026-12-16 17:30:00' });
+    expect(t.reads()).toEqual([K_VISIT]);
+  });
+
+  it('with no time in the body, reads the visit nearest now first', async () => {
+    const t = unstored({ upcoming: [other(1, '2026-12-16 22:30:00')], past: [OURS] });
+    await processAppointmentEvent(t.deps, t.ref);
+    expect(t.reads()).toEqual([K_VISIT]);
+  });
+
+  // Rescheduled since the delivery was made: the time is wrong, the key is not.
+  it('a stale time in the body still ends at the right visit', async () => {
+    const t = unstored({ past: [other(1, '2026-11-20 22:30:00'), OURS] });
+    const result = await processAppointmentEvent(t.deps, {
+      ...t.ref,
+      startsLocal: '2026-11-20 17:30:00',
+    });
+    expect(result).toEqual({ kind: 'signoff', result: { kind: 'sent' } });
+    expect(t.reads()).toEqual(['910000001', K_VISIT]);
+  });
+
+  it('stops after MAX_VISIT_READS reads', async () => {
+    const many = Array.from({ length: MAX_VISIT_READS + 5 }, (_, i) => other(i, DT_GLOBAL));
+    const t = unstored({ past: many });
+    expect(await processAppointmentEvent(t.deps, t.ref)).toEqual({
+      kind: 'not-stored-yet',
+      reason: 'not-in-wl-list',
+    });
+    expect(t.reads()).toHaveLength(MAX_VISIT_READS);
+  });
+
+  it('spends no WL call on a student outside the eligible group', async () => {
+    const t = unstored({
+      tables: { member_group_member: [{ k_member_group: 'g-fi', uid: UID }] },
+    });
+    expect(await processAppointmentEvent(t.deps, t.ref)).toEqual({
+      kind: 'not-stored-yet',
+      reason: 'not-eligible-member',
+    });
+    expect(t.calls).toEqual([]);
+  });
+
+  // attendance.uid references person: the write would fail, so do not start it.
+  it('leaves a student who is not stored to the sync', async () => {
+    const t = unstored({ tables: { person: [] } });
+    expect(await processAppointmentEvent(t.deps, t.ref)).toEqual({
+      kind: 'not-stored-yet',
+      reason: 'student-not-stored',
+    });
+    expect(t.calls).toEqual([]);
+  });
+});
+
+describe('appointmentRef - two ids, and a time used only as a search hint', () => {
   const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 
   it('reads k_appointment and uid', () => {
@@ -371,6 +563,21 @@ describe('appointmentRef - the only two things read from the body', () => {
       kAppointment: '138943014',
       uid: '38395038',
     });
+  });
+
+  it('takes the local lesson time along, and drops one it cannot read', () => {
+    const ids = { k_appointment: '1', uid: '2' };
+    expect(appointmentRef(enc({ ...ids, dt_date_local: '2026-12-16 17:30:00' }))).toEqual({
+      kAppointment: '1',
+      uid: '2',
+      startsLocal: '2026-12-16 17:30:00',
+    });
+    for (const dt_date_local of ['2026-12-16', '', null, 5, 'soon']) {
+      expect(appointmentRef(enc({ ...ids, dt_date_local }))).toEqual({
+        kAppointment: '1',
+        uid: '2',
+      });
+    }
   });
 
   // These go into database filters: anything but a decimal key is refused.

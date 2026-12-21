@@ -2,17 +2,25 @@ import { randomUUID } from 'node:crypto';
 import type { AppConfig, SignoffConfig } from '../config/schema.js';
 import { studioSmtpClient, type SmtpClient } from '../notify/smtp.js';
 import type { SupabaseClient } from '../supabase/client.js';
-import { WlClient } from '../wl/client.js';
+import { WlClient, type WlResponse } from '../wl/client.js';
 import { WL_PATHS } from '../wl/endpoint.js';
-import { parseVisitElement, writeClientSession } from './client-sessions.js';
+import {
+  parseVisitElement,
+  parseVisitPointers,
+  type VisitPointer,
+  writeClientSession,
+} from './client-sessions.js';
 import { acquireJobLock, releaseJobLock } from './job-state.js';
 import { withFormOptions } from './lesson-signoff-options.js';
 import {
   ID_VISIT_ATTENDED,
+  isEligibleMember,
   isSignoffCandidate,
   processLessonSignoff,
   type SignoffResult,
 } from './lesson-signoff.js';
+import { wallClockMs } from './lesson-signoff-remind.js';
+import { wlDateTime } from './visit-window.js';
 
 /**
  * WellnessLiving webhook, STAGE 2 (task 041): an appointment event -> the visit
@@ -23,7 +31,8 @@ import {
  * THE DELIVERY IS A TRIGGER, NEVER THE TRUTH. WL retries for up to three days,
  * and the first real deliveries arrived on 30 Nov carrying events generated on
  * 27 Nov. Trusting a body's status would let an old "attended" overwrite a newer
- * "cancelled". So the body supplies two ids and nothing else, and the visit is
+ * "cancelled". So the body supplies two ids (and the lesson's time, as a hint
+ * for where to look first - never stored, never believed), and the visit is
  * read fresh from WL (`/v1/schedule/page/element`) - the same call, and the same
  * writer (writeClientSession), the hourly client-session pass uses. The database
  * ends up with exactly what the hourly sync would write, only sooner.
@@ -31,8 +40,15 @@ import {
  * WHICH VISIT (measured 30 Nov 2026). Deliveries carry `k_appointment` and the
  * client's `uid`, not a `k_visit`. For an appointment, `session.k_period` IS the
  * `k_appointment`, so the stored attendance row - and its `k_visit` - is found
- * by those two. An appointment booked AND attended between two syncs is not
- * stored yet; that one is left to the hourly sync, which stores and sends it.
+ * by those two.
+ *
+ * NOT STORED YET IS ASKED OF WL, NOT LEFT TO THE SYNC (21 Dec 2026). An
+ * appointment booked since the last sync has no attendance row, and this used to
+ * stop there - making the parent wait for the very sync the webhook exists to
+ * beat, which was then starting every 4 to 7 hours, not hourly. Now the client's
+ * own visits are listed from WL and the one whose element carries this
+ * `k_appointment` is stored and handled like any other (findVisitInWl). A booking delivery takes
+ * the same path, so a new lesson is normally stored when it is BOOKED.
  *
  * NEVER TWICE (task 041, trap 2). lesson_signoff's unique k_visit stops a second
  * ROW, not a second EMAIL: the webhook and the hourly pass, or two deliveries,
@@ -80,14 +96,24 @@ export const SIGNOFF_LOCK_MS = 60_000;
 /** WL keys are decimal strings. Anything else never reaches a database filter. */
 const WL_KEY = /^\d{1,20}$/;
 
+/** WL's local lesson time, `YYYY-MM-DD HH:MM:SS`. */
+const WL_LOCAL_TIME = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/;
+
 export interface AppointmentRef {
   readonly kAppointment: string;
   readonly uid: string;
+  /**
+   * The lesson's local time as the body gave it. ONLY orders which of the
+   * client's unstored visits is read first; a stale one costs a read or two and
+   * can never pick the wrong visit, because the k_appointment must match.
+   */
+  readonly startsLocal?: string;
 }
 
 /**
- * The two ids a delivery is acted on by, or null. Only the ids are read: every
- * other field in the body is out of date by the time a retry arrives.
+ * The two ids a delivery is acted on by, or null. Every other field in the body
+ * is out of date by the time a retry arrives, so nothing else decides anything;
+ * the lesson's time is taken along as a search hint only.
  */
 export function appointmentRef(rawBody: Uint8Array): AppointmentRef | null {
   let parsed: unknown;
@@ -102,7 +128,12 @@ export function appointmentRef(rawBody: Uint8Array): AppointmentRef | null {
   const uid = body.uid;
   if (typeof kAppointment !== 'string' || !WL_KEY.test(kAppointment)) return null;
   if (typeof uid !== 'string' || !WL_KEY.test(uid)) return null;
-  return { kAppointment, uid };
+  const startsLocal = body.dt_date_local;
+  return {
+    kAppointment,
+    uid,
+    ...(typeof startsLocal === 'string' && WL_LOCAL_TIME.test(startsLocal) ? { startsLocal } : {}),
+  };
 }
 
 export interface SignoffLock {
@@ -147,9 +178,18 @@ export interface AppointmentEventDeps {
   readonly signoffForLinks?: () => Promise<SignoffConfig>;
 }
 
+/** Why an appointment we have never stored could not be picked up from WL either. */
+export type NotStoredReason =
+  /** Not in the eligible group as last synced: no sign-off, so no WL call is spent. */
+  | 'not-eligible-member'
+  /** The person is not stored, and attendance.uid references person. */
+  | 'student-not-stored'
+  /** WL's list for this client has no unstored visit carrying this appointment. */
+  | 'not-in-wl-list';
+
 export type AppointmentEventResult =
-  /** No attendance row for this appointment yet: the hourly sync stores and sends it. */
-  | { readonly kind: 'not-stored-yet' }
+  /** No attendance row, and WL could not supply it: the hourly sync stores and sends it. */
+  | { readonly kind: 'not-stored-yet'; readonly reason: NotStoredReason }
   /** Re-read from WL, and WL does not say attended (or the payload was unreadable). */
   | { readonly kind: 'not-attended'; readonly idVisit: string | null }
   /** Attended, but not a sign-off lesson: not SDC, an excluded class, too old, or done. */
@@ -158,6 +198,131 @@ export type AppointmentEventResult =
   | { readonly kind: 'lock-busy' }
   /** processLessonSignoff ran: sent, skipped (no FI), already done, or send failed. */
   | { readonly kind: 'signoff'; readonly result: SignoffResult };
+
+/**
+ * How far back the client's past visits are listed. A delivery is retried for up
+ * to 3 days and staff may mark attendance late; anything older is the sync's.
+ */
+const LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
+/** Past the present, so a lesson under way or marked early is not cut off. */
+const LOOKAHEAD_MS = 24 * 60 * 60 * 1000;
+/**
+ * Most unstored visits read for one delivery. Booking a term of lessons fires a
+ * delivery for EACH, all at once, each seeing all the others unstored: without a
+ * cap, 20 bookings could cost 400 reads. The time hint makes the first read the
+ * right one in the normal case.
+ */
+export const MAX_VISIT_READS = 10;
+
+interface VisitRead {
+  readonly kVisit: string;
+  readonly response: WlResponse<unknown>;
+}
+
+/** The client's unstored visits, the likeliest to be this appointment first. */
+function likeliestFirst(
+  visits: readonly VisitPointer[],
+  ref: AppointmentRef,
+  timeZone: string,
+  nowMs: number,
+): VisitPointer[] {
+  // The hint is a wall-clock time with no zone, so everything is compared as the
+  // studio's wall clock. No hint: a lesson being marked is near now.
+  const hinted = ref.startsLocal === undefined ? null : WL_LOCAL_TIME.exec(ref.startsLocal);
+  const parsed = hinted === null ? Number.NaN : Date.parse(`${hinted[1]}T${hinted[2]}Z`);
+  const target = Number.isFinite(parsed) ? parsed : wallClockMs(nowMs, timeZone);
+  const distance = (v: VisitPointer): number =>
+    v.startsAtMs === null
+      ? Number.MAX_SAFE_INTEGER
+      : Math.abs(wallClockMs(v.startsAtMs, timeZone) - target);
+  return [...visits].sort((a, b) => distance(a) - distance(b));
+}
+
+/**
+ * Finds an appointment we have never stored in WL's own list of the client's
+ * visits. The list gives k_visit and a time but NO k_appointment, so a visit is
+ * only accepted once its element says it is this appointment.
+ *
+ * Measured 21 Dec 2026 over 50 SDC students: upcoming + past listed 322 visits,
+ * no overlap, all 322 already stored; list and element agreed on status and time
+ * for 15 of 15 recent ones. So normally the only unstored visit is the new one.
+ */
+async function findVisitInWl(
+  deps: AppointmentEventDeps,
+  ref: AppointmentRef,
+  nowMs: number,
+): Promise<VisitRead | null> {
+  // Two calls because the endpoint has two modes - see visit-window.ts.
+  const [upcoming, past] = await Promise.all([
+    deps.wl.request(WL_PATHS.schedulePageList, { query: { uid: ref.uid } }),
+    deps.wl.request(WL_PATHS.schedulePageList, {
+      query: {
+        uid: ref.uid,
+        is_past: 1,
+        dtu_start: wlDateTime(nowMs - LOOKBACK_MS),
+        dtu_end: wlDateTime(nowMs + LOOKAHEAD_MS),
+      },
+    }),
+  ]);
+  const listed = new Map(
+    [...parseVisitPointers(upcoming.body), ...parseVisitPointers(past.body)].map((v) => [
+      v.kVisit,
+      v,
+    ]),
+  );
+  if (listed.size === 0) return null;
+
+  // By uid, not by the listed keys: one client's visits, against a URL that could
+  // otherwise carry hundreds of keys.
+  const known = await deps.db.selectAll<{ k_visit: string }>(
+    'attendance',
+    `k_business=eq.${deps.kBusiness}&uid=eq.${ref.uid}&k_visit=not.is.null` +
+      `&order=k_visit.asc&select=k_visit`,
+  );
+  for (const row of known) listed.delete(row.k_visit);
+
+  const candidates = likeliestFirst([...listed.values()], ref, deps.signoff.timeZone, nowMs);
+  for (const { kVisit } of candidates.slice(0, MAX_VISIT_READS)) {
+    const response = await deps.wl.request(WL_PATHS.schedulePageElement, {
+      query: { k_visit: kVisit },
+    });
+    const visit = parseVisitElement(response.body, deps.kBusiness);
+    if (visit?.session.k_appointment === ref.kAppointment) return { kVisit, response };
+  }
+  return null;
+}
+
+/** The visit read fresh from WL: by its stored key, or found in WL when not stored. */
+async function readVisit(
+  deps: AppointmentEventDeps,
+  ref: AppointmentRef,
+  nowMs: number,
+): Promise<VisitRead | NotStoredReason> {
+  const stored = await deps.db.select<{ k_visit: string }>(
+    'attendance',
+    `k_business=eq.${deps.kBusiness}&k_period=eq.${ref.kAppointment}&uid=eq.${ref.uid}` +
+      `&k_visit=not.is.null&select=k_visit&limit=1`,
+  );
+  const kVisit = stored[0]?.k_visit;
+  if (kVisit !== undefined) {
+    const response = await deps.wl.request(WL_PATHS.schedulePageElement, {
+      query: { k_visit: kVisit },
+    });
+    return { kVisit, response };
+  }
+
+  // Both asked before any WL call: neither can end in a sign-off.
+  if (!(await isEligibleMember(deps.db, deps.kBusiness, deps.signoff, ref.uid))) {
+    return 'not-eligible-member';
+  }
+  const person = await deps.db.select<{ uid: string }>(
+    'person',
+    `uid=eq.${ref.uid}&select=uid&limit=1`,
+  );
+  if (person.length === 0) return 'student-not-stored';
+
+  return (await findVisitInWl(deps, ref, nowMs)) ?? 'not-in-wl-list';
+}
 
 /**
  * Acts on one appointment delivery. Throws only on a WL or database failure;
@@ -170,19 +335,12 @@ export async function processAppointmentEvent(
   const now = deps.now ?? Date.now;
   const iso = (): string => new Date(now()).toISOString();
 
-  const stored = await deps.db.select<{ k_visit: string }>(
-    'attendance',
-    `k_business=eq.${deps.kBusiness}&k_period=eq.${ref.kAppointment}&uid=eq.${ref.uid}` +
-      `&k_visit=not.is.null&select=k_visit&limit=1`,
-  );
-  const kVisit = stored[0]?.k_visit;
-  if (kVisit === undefined) return { kind: 'not-stored-yet' };
+  const visit = await readVisit(deps, ref, now());
+  if (typeof visit === 'string') return { kind: 'not-stored-yet', reason: visit };
+  const { kVisit, response } = visit;
 
   // Fresh from WL, written by the hourly pass's own writer. No fetch count is
   // passed, so PRD 7.3's two-reads bookkeeping is the hourly pass's alone.
-  const response = await deps.wl.request(WL_PATHS.schedulePageElement, {
-    query: { k_visit: kVisit },
-  });
   await writeClientSession(deps.db, {
     kBusiness: deps.kBusiness,
     uid: ref.uid,

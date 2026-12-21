@@ -352,7 +352,10 @@ the hourly sync sends the lesson as before.
 | `… "signoff"`, `result.result.kind: "skipped"`                             | Recorded as skipped (no FI, two FIs, missing detail) — the same as the hourly pass would.                          |
 | `wl_webhook_acted`, `result.kind: "not-attended"`                          | WL does not say attended now (`idVisit` is WL's code). Normal for bookings, reschedules and cancellations.         |
 | `wl_webhook_acted`, `result.kind: "not-eligible"`                          | Attended, but not a sign-off lesson (not SDC, excluded class, before the start date) or its form was already sent. |
-| `wl_webhook_acted`, `result.kind: "not-stored-yet"`                        | Booked and attended between two syncs. The hourly sync stores it and sends the form.                               |
+| `wl_webhook_acted`, `result.kind: "not-stored-yet"`                        | Not in our database, and WL's list could not supply it. The hourly sync stores it. `reason` says why, below.       |
+| `… "not-stored-yet"`, `reason: "not-eligible-member"`                     | Not in SDC Clients as last synced. Normal: no sign-off is due.                                                     |
+| `… "not-stored-yet"`, `reason: "student-not-stored"`                      | A brand-new student: the sync has to store the person first.                                                       |
+| `… "not-stored-yet"`, `reason: "not-in-wl-list"`                          | WL did not list it. Normal for a cancellation; for an ATTENDED lesson it means WL's list lags its webhook.         |
 | `wl_webhook_acted`, `result.kind: "lock-busy"`                             | The hourly sign-off pass was running; it sends this lesson itself.                                                 |
 | `wl_webhook_not_acted`                                                     | Settings missing, config unreadable, or no ids in the body. Left to the hourly sync.                               |
 | `wl_webhook_act_failed`                                                    | A WL or database call failed. Left to the hourly sync; look at `error` if it repeats.                              |
