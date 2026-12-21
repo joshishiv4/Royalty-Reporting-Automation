@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { SWEEP_CRASH_WINDOW_MS, notifyDeadLetter } from '../notify/index.js';
+import { notifySignoffDigest } from '../notify/signoff-day.js';
+import { chooseStudioMailbox } from '../notify/smtp.js';
+import { wallClockMs } from '../sync/lesson-signoff-remind.js';
 import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_FRESH_DONE_WINDOW_MS,
@@ -49,6 +52,10 @@ Commands:
                      over the cap (300,000), never inside the last 24 hours.
                      DRY RUN unless --apply is given. Exit 1 if over the cap.
                        --apply  --days=N  --cap=N  --batch=N  --max-batches=N
+  signoff:digest     The end-of-day sign-off report: every lesson of a studio day,
+                     and whether each parent's form went out, was held, or failed.
+                     Sends only when SIGNOFF_DIGEST_TO is set. Exit 0 either way.
+                       --day=YYYY-MM-DD   (default: yesterday, studio time)
   config:check       Resolve and validate config only. Makes no network calls.
   config:show        Print the resolved config with credentials fingerprinted.
   help               Show this message.
@@ -76,6 +83,7 @@ const COMMANDS: readonly string[] = [
   'sync:historical',
   'alert:test',
   'alert:sweep',
+  'signoff:digest',
   'queue:prune',
 ];
 
@@ -415,6 +423,36 @@ async function main(argv: readonly string[]): Promise<number> {
         crashedSince,
       });
       logger.info('alert sweep', { ...result });
+      console.log(JSON.stringify({ env: config.env, ...result }, null, 2));
+      return 0;
+    }
+
+    case 'signoff:digest': {
+      /**
+       * The end-of-day sign-off report (task 049).
+       *
+       * YESTERDAY, NOT TODAY, BY DEFAULT. Run just after midnight, a
+       * digest of "today" would be an empty page every time. The day is
+       * resolved in STUDIO time, not the runner's: a GitHub runner is on UTC,
+       * and a studio evening lesson belongs to the day the studio had, not the
+       * day London was having.
+       *
+       * EXIT 0 WHETHER OR NOT MAIL WENT, like alert:sweep. No recipient, or
+       * nothing to report, is a healthy answer - painting the workflow red for
+       * it would teach everybody to ignore a red run.
+       */
+      const db = new SupabaseClient(config.supabase);
+      const studioNow = wallClockMs(Date.now(), config.signoff.timeZone);
+      const day =
+        readOption(argv, 'day') ?? new Date(studioNow - 86_400_000).toISOString().slice(0, 10);
+      const result = await notifySignoffDigest(
+        db,
+        chooseStudioMailbox(config) ?? config.smtp,
+        config.signoff.digestTo,
+        config.signoff,
+        { day, kBusiness: config.wl.kBusiness },
+      );
+      logger.info('sign-off digest', { ...result, counts: { ...result.counts } });
       console.log(JSON.stringify({ env: config.env, ...result }, null, 2));
       return 0;
     }

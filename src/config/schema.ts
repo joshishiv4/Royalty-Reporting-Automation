@@ -489,6 +489,20 @@ export const runtimeOptionsSchema = z.object({
    */
   SIGNOFF_PAUSE_REMINDERS: flagDefaultOff,
 
+  /**
+   * Where the end-of-day digest goes (task 049). Unset means no digest at all.
+   *
+   * DELIBERATELY NOT `SMTP_TO`. The alert channel mails only when something is
+   * wrong, because a channel that mails on healthy days stops being read; the
+   * digest mails every day there were lessons, because "all 23 went out" is the
+   * answer it exists to give. They are different kinds of message and a reader
+   * who gets both in one inbox learns to skim both. Pointing this at the alert
+   * address is therefore a configuration mistake, not a shortcut.
+   */
+  SIGNOFF_DIGEST_TO: optionalText.refine((v) => v === undefined || /^[^\s@]+@[^\s@]+$/.test(v), {
+    message: 'SIGNOFF_DIGEST_TO must be an email address',
+  }),
+
   // --- Lesson sign-off, phase 3: Google Drive filing -------------------------
   // All optional: until every one is set, lesson_signoff_file is 'skipped' and
   // names what is missing. RUNBOOK.md has the setup. Hosts are configuration.
@@ -638,6 +652,12 @@ export interface SignoffConfig {
    * cancels: what falls due meanwhile goes out once it is off again.
    */
   readonly pauseReminders: boolean;
+  /**
+   * Where the end-of-day digest goes (task 049). Null is unset, and unset means
+   * the digest is built but not sent - never an error, so a deployment that has
+   * not opted in runs the command green and silently.
+   */
+  readonly digestTo: string | null;
   /** Google Drive filing (phase 3). */
   readonly drive: SignoffDriveConfig;
 }

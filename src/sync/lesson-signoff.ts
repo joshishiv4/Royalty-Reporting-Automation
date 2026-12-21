@@ -491,6 +491,81 @@ interface SessionRow {
   readonly dtl_start_local: string | null;
 }
 
+/** One attended-or-not visit at the date WellnessLiving has for it now. */
+export interface CurrentVisit extends AttendanceRef {
+  readonly id_visit: string | null;
+}
+
+interface VisitRow extends CurrentVisit {
+  readonly session?: { readonly updated_at: string | null } | null;
+}
+
+const VISIT_COLUMNS = 'k_visit,uid,k_period,dt_start_utc,id_visit,session(updated_at)';
+
+/** When a row's session was last written, for choosing between a visit's dates. */
+function writtenAt(updatedAt: string | null | undefined): number {
+  const at = Date.parse(updatedAt ?? '');
+  return Number.isFinite(at) ? at : 0;
+}
+
+/**
+ * A RESCHEDULED LESSON HAS TWO ROWS, AND ONLY ONE IS TRUE (21 Dec 2026).
+ * `attendance` is keyed on (k_period, dt_start_utc, uid), so moving an
+ * appointment writes a second row under the same k_visit and leaves the first.
+ * Reading "the" row with limit=1 returned either: of 11 rescheduled lessons with
+ * a sign-off, 6 carried a date WL no longer has, and 3 of those were emailed.
+ *
+ * THE TRUE ROW IS THE ONE WHOSE SESSION WAS WRITTEN LAST. A visit is always
+ * written under the date WL gives at that moment, so the old date's session is
+ * never touched again. Measured against WL on 36 rescheduled visits: right 36 of
+ * 36. attendance.updated_at is NOT usable - right 25 of 36 - and
+ * session.detail_fetched_at was right on 31.
+ */
+function latestVisits(rows: readonly VisitRow[]): Map<string, CurrentVisit> {
+  const best = new Map<string, VisitRow>();
+  for (const row of rows) {
+    const held = best.get(row.k_visit);
+    if (
+      held === undefined ||
+      writtenAt(row.session?.updated_at) > writtenAt(held.session?.updated_at)
+    ) {
+      best.set(row.k_visit, row);
+    }
+  }
+  return best;
+}
+
+/** The visit at its current date, or undefined when it is not stored. One row per date it had. */
+export async function currentVisit(
+  db: SupabaseClient,
+  kVisit: string,
+): Promise<CurrentVisit | undefined> {
+  const rows = await db.select<VisitRow>(
+    'attendance',
+    `k_visit=eq.${kVisit}&select=${VISIT_COLUMNS}&limit=50`,
+  );
+  return latestVisits(rows).get(kVisit);
+}
+
+/** currentVisit for many visits at once. A visit not stored is simply absent. */
+export async function currentVisits(
+  db: SupabaseClient,
+  kVisits: readonly string[],
+): Promise<Map<string, CurrentVisit>> {
+  const unique = [...new Set(kVisits)];
+  const rows: VisitRow[] = [];
+  for (let i = 0; i < unique.length; i += 100) {
+    rows.push(
+      ...(await db.selectAll<VisitRow>(
+        'attendance',
+        `k_visit=in.(${unique.slice(i, i + 100).join(',')})&select=${VISIT_COLUMNS}` +
+          `&order=k_visit.asc,dt_start_utc.asc`,
+      )),
+    );
+  }
+  return latestVisits(rows);
+}
+
 /** WL session keys arrive as text; PostgREST returns the timestamp in its own format. */
 function sessionKey(kPeriod: string, dtStartUtc: string): string {
   return `${kPeriod}|${new Date(dtStartUtc).toISOString()}`;
@@ -534,13 +609,14 @@ export async function lessonSignoffCandidates(
   const mine = attended.filter((a) => eligible.has(a.uid));
   if (mine.length === 0) return [];
 
-  const sessions = new Map<string, SessionRow>();
+  const sessions = new Map<string, SessionRow & { updated_at?: string | null }>();
   const periods = [...new Set(mine.map((a) => a.k_period))];
   for (let i = 0; i < periods.length; i += 100) {
     const chunk = periods.slice(i, i + 100);
-    const rows = await db.selectAll<SessionRow>(
+    const rows = await db.selectAll<SessionRow & { updated_at?: string | null }>(
       'session',
-      `k_period=in.(${chunk.join(',')})&select=k_period,dt_start_utc,text_title,dtl_start_local` +
+      `k_period=in.(${chunk.join(',')})` +
+        `&select=k_period,dt_start_utc,text_title,dtl_start_local,updated_at` +
         `&order=k_period.asc,dt_start_utc.asc`,
     );
     for (const s of rows) sessions.set(sessionKey(s.k_period, s.dt_start_utc), s);
@@ -552,8 +628,18 @@ export async function lessonSignoffCandidates(
   );
   const done = new Set(finished.map((f) => f.k_visit));
 
+  // A rescheduled visit is judged on its current date only - see latestVisits.
+  const current = latestVisits(
+    mine.map((a) => ({
+      ...a,
+      id_visit: ID_VISIT_ATTENDED,
+      session: {
+        updated_at: sessions.get(sessionKey(a.k_period, a.dt_start_utc))?.updated_at ?? null,
+      },
+    })),
+  );
   const out = new Set<string>();
-  for (const a of mine) {
+  for (const a of current.values()) {
     if (done.has(a.k_visit)) continue;
     if (!sessionQualifies(sessions.get(sessionKey(a.k_period, a.dt_start_utc)), signoff)) continue;
     out.add(a.k_visit);
@@ -596,7 +682,7 @@ export async function noLongerAttended(
 }
 
 /** The eligible group's key (SIGNOFF_GROUP, "SDC Clients"), or null when not stored. */
-async function eligibleGroupKey(
+export async function eligibleGroupKey(
   db: SupabaseClient,
   kBusiness: string,
   signoff: SignoffConfig,
@@ -607,6 +693,27 @@ async function eligibleGroupKey(
       `&select=k_member_group&limit=1`,
   );
   return groupRows[0]?.k_member_group ?? null;
+}
+
+/**
+ * Is this student in the eligible group, as last synced? Shared by
+ * isSignoffCandidate and the webhook, which asks it BEFORE spending WL calls on
+ * an appointment that is not stored yet.
+ */
+export async function isEligibleMember(
+  db: SupabaseClient,
+  kBusiness: string,
+  signoff: SignoffConfig,
+  uid: string,
+): Promise<boolean> {
+  const groupKey = await eligibleGroupKey(db, kBusiness, signoff);
+  if (groupKey === null) return false;
+  // Checked in code as well as in the query: the row must be THIS group's.
+  const membership = await db.select<{ k_member_group: string }>(
+    'member_group_member',
+    `k_member_group=eq.${groupKey}&uid=eq.${uid}&select=k_member_group&limit=1`,
+  );
+  return membership.some((m) => m.k_member_group === groupKey);
 }
 
 /**
@@ -643,22 +750,10 @@ export async function isSignoffCandidate(
 ): Promise<boolean> {
   if (signoff.startDate === null) return false;
 
-  const attendance = await db.select<AttendanceRef & { id_visit: string | null }>(
-    'attendance',
-    `k_business=eq.${kBusiness}&k_visit=eq.${kVisit}` +
-      `&select=k_visit,uid,k_period,dt_start_utc,id_visit&limit=1`,
-  );
-  const a = attendance[0];
+  const a = await currentVisit(db, kVisit);
   if (a === undefined || a.id_visit !== ID_VISIT_ATTENDED) return false;
 
-  const groupKey = await eligibleGroupKey(db, kBusiness, signoff);
-  if (groupKey === null) return false;
-  // Checked in code as well as in the query: the row must be THIS group's.
-  const membership = await db.select<{ k_member_group: string }>(
-    'member_group_member',
-    `k_member_group=eq.${groupKey}&uid=eq.${a.uid}&select=k_member_group&limit=1`,
-  );
-  if (!membership.some((m) => m.k_member_group === groupKey)) return false;
+  if (!(await isEligibleMember(db, kBusiness, signoff, a.uid))) return false;
 
   const existing = await db.select<{ status: string }>(
     'lesson_signoff',
@@ -716,11 +811,8 @@ export async function processLessonSignoff(
   const status = existing[0]?.status;
   if (status === 'sent' || status === 'signed') return { kind: 'already-done' };
 
-  const attendance = await db.select<AttendanceRef & { id_visit: string | null }>(
-    'attendance',
-    `k_visit=eq.${kVisit}&select=k_visit,uid,k_period,dt_start_utc,id_visit&limit=1`,
-  );
-  const a = attendance[0];
+  // At its CURRENT date: the form prints this lesson's date and time.
+  const a = await currentVisit(db, kVisit);
   // No longer attended (WL changed the outcome) or no longer there: nothing to send.
   if (a === undefined || a.id_visit !== ID_VISIT_ATTENDED) return { kind: 'gone' };
 

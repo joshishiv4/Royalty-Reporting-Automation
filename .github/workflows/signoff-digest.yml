@@ -1,0 +1,53 @@
+name: signoff-digest
+
+# THE END-OF-DAY SIGN-OFF REPORT (task 049).
+#
+# One email a day: every lesson WellnessLiving sent for the studio day just
+# gone, and whether each parent's form went out, was held, or failed.
+#
+# WHY THIS IS NOT PART OF alerts.yml. That workflow mails ONLY when something is
+# wrong, and the rule is load-bearing: a channel that mails on healthy days
+# stops being read. This one mails on healthy days on purpose, because "all 23
+# forms went out" is the answer it exists to give. They are two kinds of
+# message, so they get two schedules and two recipients - SIGNOFF_DIGEST_TO is
+# deliberately not SMTP_TO.
+#
+# IT REPORTS, IT DOES NOT FIX. On the day this was written 259 lessons sat
+# pending because the hourly sync had been switched off by hand. This digest
+# would have said so on the first morning - but it cannot send anything itself,
+# and running it while the sync is off mails the same backlog every day until
+# the reader stops opening it.
+#
+# 05:15 UTC: just after midnight in New York (00:15 in winter, 01:15 in summer),
+# so the report covers the whole studio day and is waiting first thing. Any
+# earlier and the winter run would still be inside the day it reports. GitHub may
+# start it late - hours late at worst - and that only delays the mail: the
+# command defaults to YESTERDAY in studio time, not the runner's UTC today, and
+# that answer is the same all day.
+
+on:
+  schedule:
+    - cron: '15 5 * * *'
+  workflow_dispatch:
+    inputs:
+      day:
+        description: A specific studio day to report, YYYY-MM-DD. Blank = yesterday.
+        required: false
+        type: string
+
+concurrency:
+  group: signoff-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    # The shared environment block, so the secrets are written once. A copy here
+    # is the "two places holding one fact" failure sync-run.yml exists to
+    # prevent - and the copy somebody forgets does not fail loudly, it just runs
+    # with an empty variable.
+    uses: ./.github/workflows/sync-run.yml
+    secrets: inherit
+    with:
+      command: signoff:digest
+      args: ${{ inputs.day && format('--day={0}', inputs.day) || '' }}
+      timeout-minutes: 15

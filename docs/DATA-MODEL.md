@@ -1002,6 +1002,32 @@ Two independent reasons the local value is stored rather than derived:
 Purchases keep UTC only, because a purchase is an _instant_ and an instant is
 fully described by UTC.
 
+**A rescheduled lesson has two `attendance` rows, and one is out of date** (21 Dec 2026).
+The key is `(k_period, dt_start_utc, uid)`, so moving an appointment writes a second row
+under the same `k_visit` and leaves the first, still marked attended. Of 11 rescheduled
+lessons with a sign-off, 6 carried a date WL no longer has, and 3 of those were emailed.
+`currentVisit` / `currentVisits` (`lesson-signoff.ts`) take the row whose **session** was
+written last. Measured against WL on 36 rescheduled visits:
+
+| Signal                      | Right |
+| --------------------------- | ----- |
+| `session.updated_at`        | 36/36 |
+| `session.detail_fetched_at` | 31/36 |
+| `attendance.updated_at`     | 25/36 |
+
+The old rows are **not deleted**: other readers of `attendance`, royalties included, have
+not been checked against them. Any query that reads attendance by `k_visit` with
+`limit=1` has this bug.
+
+### `wl_webhook_delivery` — which webhooks arrived (0092)
+
+A delivery used to leave only a Vercel log line, so "did WL tell us about every lesson?"
+had no answer. One row per verified delivery for our business: topic, `k_appointment`,
+`uid`, outcome, reason. **Ids only** — the body's name and contact block are not kept.
+**No foreign keys**: a delivery can name a lesson or student not stored yet, which is the
+case most worth recording. **No CHECK on outcome**: the list lives in
+`wl-webhook-record.ts`, and 0085 is what happens when it lives twice.
+
 ### What happened is `id_visit`, not `is_checkin` (0029)
 
 `attendance.id_visit` carries WellnessLiving's own verdict, and everything else

@@ -1,7 +1,7 @@
 # Status and plan
 
-Last updated **17 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 17 Dec update covers the sync-reliability entry under "In progress" only. The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
+Last updated **21 Dec 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 21 Dec update covers the webhook-unstored-appointment, rescheduled-date and webhook-digest entries under "In progress" only. The 18 Dec update covers the never-emailed-lessons entry under "In progress" only. The 17 Dec update covers the sync-reliability entry under "In progress" only. The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
 the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
@@ -34,6 +34,125 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 number — the thing the project is named for — has not been written. See "Not
 started" below.
 
+
+### The daily digest reports webhooks too, 21 Dec 2026 - written, `0092` not applied, not deployed
+
+Asked for: how many webhooks arrived and for which lessons, which forms went out, and why
+anything is missing. The digest (task 049) had only the last part. Now: every verified
+delivery is stored (`wl_webhook_delivery`, 0092) with its outcome; the email lists them,
+the forms emailed that day whatever the lesson's date, attended lessons no webhook arrived
+for, and lessons WL has since un-attended; and it says in one line whether every attended
+lesson that needs a form has a record. It goes out at 05:15 UTC, just after the studio's
+midnight, instead of 13:00.
+
+**To turn on, in order:** apply 0092; merge and deploy; set the `SIGNOFF_DIGEST_TO` secret
+in GitHub. Webhook figures start from the deploy; until a whole day is recorded the email
+says "not available" for attended lessons with no webhook.
+
+### Rescheduled lessons carried the wrong date on the form, 21 Dec 2026 - fixed in code, not deployed
+
+A moved lesson keeps its old `attendance` row, and the sign-off read either one. Checked
+against WL: 6 of 11 were wrong. Three were already emailed - visits `798630181`,
+`726277797`, `726277517` - **and are left for the studio to decide on**. Three are waiting for
+approval - `744782993`, `810393549`, `743071105` - and the first sign-off pass after the
+deploy rewrites them; **do not approve them before that**. A lesson moved after its row was
+written is now refused at release (`date-changed`) until it is rewritten. The portal has no
+wording for that result yet. Same cause: the digest called two old dates "no sign-off was
+created" (15 and 17 Dec). See DATA-MODEL for the measurement.
+
+**Open:** the old rows still say attended, and whether royalties count them is not checked.
+
+### The webhook waited for the sync when a lesson was not stored yet, 21 Dec 2026 - fixed in code, not deployed
+
+The webhook finds a visit through its stored `attendance` row. An appointment booked since
+the last sync has none, so the delivery ended `not-stored-yet` and the lesson waited for
+the sync - the wait the webhook exists to remove. It is not an hour either:
+`client_session_sync` started at 00:59, 06:22, 13:21, 18:24 and 22:26 UTC on 20 Dec.
+
+Now the client's visits are listed from WL by `uid` and the one whose element carries the
+delivery's `k_appointment` is stored and handled as usual. Bookings fire deliveries too, so
+a new lesson is normally stored when it is booked. No migration; the approval gate is
+unchanged. **Dry run on live data, every write blocked:** 8 stored visits hidden one at a
+time, the 6 booked or attended ones found in 3 WL calls and about 3 s; the 2 misses were
+cancelled lessons, which WL does not list and which need no sign-off.
+
+**Still the sync's:** a student or SDC membership not stored yet. **Not measured:** how
+soon WL's list shows a change after its webhook fires. After deploying, book a test lesson
+for an SDC student, mark it attended, and read `wl_webhook_acted`; `not-in-wl-list` there
+would mean the list lags and a short retry is needed.
+
+### Nobody was told that 259 lessons were never emailed, 18 Dec 2026 - digest written, not deployed, `SIGNOFF_DIGEST_TO` not set
+
+On 18 Dec the database held **259 `pending` sign-off rows with no `sent_at`**, and
+the last genuine send to a mapped parent was dated **3 December** - fifteen days in
+which no parent received a form and no channel said so. The counts that morning:
+
+| status | rows |
+| --- | --- |
+| `pending` (never emailed) | 259 |
+| `sent` | 76 |
+| `signed` | 13 |
+| `skipped/no-parent` | 23 |
+| `skipped/multiple-fi` | 3 |
+
+**The cause was NOT the hourly sync, as first assumed.** Checked rather than
+guessed, 18 Dec: all 259 are `approved_at is null` - every one is an **approval-gate
+hold** waiting for a human on the approvals page, which is `SIGNOFF_REQUIRE_APPROVAL`
+working exactly as designed. Zero are approved-but-unsent. The backlog is unworked
+queue, not broken machinery, and the first draft of the digest reported it as
+"nothing has tried to send these, the hourly sync is probably not running" - a
+working system described as a broken one. That is the same class of wrong answer the
+digest exists to prevent, so `awaiting-approval` is now an outcome of its own and
+deliberately does NOT put "need attention" on the subject line.
+
+The reason nobody knew is the part worth keeping, and it is a gap in the reporting
+rather than a bug: the
+watchdog reports jobs overdue against their declared cadence and the parked backlog,
+and the dead-letter digest reports failures whose retries are spent. **Neither asks
+whether a form was sent for each of today's lessons**, so a system that had simply
+stopped doing its work looked exactly like one with nothing wrong.
+
+Task 049 adds the missing question as a daily report: `signoff:digest`, every lesson
+of a studio day with what became of it, mailed to `SIGNOFF_DIGEST_TO`.
+
+**A report, not an alarm, and therefore its own channel.** `alerts.yml` mails only
+when something is wrong, because a channel that mails on healthy days stops being
+read. That rule is right, so the digest does not share its recipient: it mails every
+day there were lessons, because "all 23 went out" is the answer it exists to give.
+
+**What the lesson row could not say.** A failed send returns `send-failed` and leaves
+the row `pending` with `sent_at` null, so a bounced email and one never attempted are
+indistinguishable there. The queue holds the difference - `pass.ts` requeues with a
+reason - and `lesson_signoff.k_visit` is unique, so the digest joins `sync_queue` on
+`target_key` and reports `failed`, `retrying` and `not-sent` as three outcomes. No
+column was added: one fact in two places is the drift `0085` documents.
+
+**And a fourth: `awaiting-approval`**, read from `approved_at` together with
+`SIGNOFF_REQUIRE_APPROVAL`, because the flag changes what a `pending` row means. The
+gate is asked before the queue: `processLessonSignoff` returns `awaiting-approval`
+from inside the queue item, so the item completes successfully without sending
+anything, and reading the queue first would call that a clean send.
+
+**Attendance is read separately, and honestly.** "Lessons received from WL" comes
+from `attendance`, not from `lesson_signoff`, so a lesson the sync dropped - which
+creates no row at all - still appears. Students outside the eligible group are
+counted apart, since no sign-off is expected for them and reporting the raw
+difference would cry wolf daily. A read that fails prints "not available" rather
+than substituting the sign-off count.
+
+Proved by mutation, eight of them, each confirmed red then restored: report a dead
+queue item as retrying; collapse every `pending` lesson into "not sent"; substitute
+the lesson count for an unavailable attendance figure; settle the timezone offset
+once instead of twice (caught by Auckland, 27 Sep 2026, where one pass lands an hour
+out); drop the signed short-circuit so a dead filing item hides a signature; drop the
+approval-gate branch; ignore the gate flag so an unapproved row reads as held even
+with the gate off; count approval holds as problems on the subject line.
+
+**NOT DEPLOYED, and deliberately inert until it is turned on.** `SIGNOFF_DIGEST_TO`
+is unset everywhere, so the command runs green and sends nothing. Before setting it:
+turn the hourly sync back on. Shipped while the sync is off, the digest mails the
+same 259-lesson backlog every morning until nobody opens it - which is the exact
+failure `alerts.yml` was built to avoid.
 
 ### The scheduled sync failed 9 runs in 12, 11-17 Dec 2026 - fixes written, not deployed, maintenance not done
 
