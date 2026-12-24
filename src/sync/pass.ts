@@ -1436,7 +1436,7 @@ export function runLessonSignoffReportPass(
 
 /**
  * Lesson sign-off, phase 3: move each signed lesson's PDF from Jotform's Drive
- * drop folder into "<MONTH> / <MONTH> - UNMERGED / <FI> - <MONTH>", renamed
+ * drop folder into "Full Year <YYYY> / <MONTH> / <MONTH> - UNMERGED / <FI> - <MONTH>", renamed
  * First-Last-MM-DD-YYYY.pdf (see lesson-signoff-file.ts).
  *
  * RE-SEEDED EVERY HOUR. A lesson whose PDF has not arrived yet is 'done' for this
