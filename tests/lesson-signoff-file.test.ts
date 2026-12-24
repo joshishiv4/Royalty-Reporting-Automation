@@ -12,6 +12,7 @@ import {
   processFiling,
   reportMissingPdfs,
   unfiledSignedLessons,
+  yearFolderName,
 } from '../src/sync/lesson-signoff-file.js';
 import { fakeDrive, type FakeFile } from './helpers/fake-drive.js';
 import { fakePostgrest, type Row } from './helpers/fake-postgrest.js';
@@ -73,19 +74,53 @@ function pathOf(drive: ReturnType<typeof fakeDrive>, fileId: string): string[] {
 // ---------------------------------------------------------------------------
 
 describe('names, as the studio spells them', () => {
-  it('folder path: month, month - UNMERGED, FI - month (FI upper-cased)', () => {
+  it('folder path: Full Year, month, month - UNMERGED, FI - month (FI upper-cased)', () => {
     expect(folderPath({ dtl_start_local: '2026-11-24T17:30:00', fi_title: 'Self Pay' })).toEqual([
+      'Full Year 2026',
       'NOVEMBER 2026',
       'NOVEMBER 2026 - UNMERGED',
       'SELF PAY - NOVEMBER 2026',
     ]);
     expect(folderPath({ dtl_start_local: '2026-11-24T17:30:00', fi_title: null })).toBeNull();
+    expect(folderPath({ dtl_start_local: 'not a date', fi_title: 'ISS' })).toBeNull();
+  });
+
+  // Mixed case, alone among the levels, and the resolver matches it exactly: the
+  // studio spells it this way, so "FULL YEAR 2026" would be a different folder.
+  it('the year folder is "Full Year <YYYY>", not upper-cased (HRRAFEBAV-200)', () => {
+    expect(yearFolderName('2026-11-24T17:30:00')).toBe('Full Year 2026');
+    expect(yearFolderName('not a date')).toBeNull();
   });
 
   // Signed in December, it is still a November sign-off.
   it('the month is the LESSON month', () => {
     expect(monthFolderName('2026-11-30 19:00:00')).toBe('NOVEMBER 2026');
     expect(monthFolderName('2027-01-01T09:00:00')).toBe('JANUARY 2027');
+  });
+
+  // The year goes with the month, so the last lesson of a year never lands in the
+  // next year's folder however late it is signed.
+  it('a 31 December lesson is filed under the OLD year', () => {
+    expect(folderPath({ dtl_start_local: '2026-12-31T19:00:00', fi_title: 'ISS' })).toEqual([
+      'Full Year 2026',
+      'DECEMBER 2026',
+      'DECEMBER 2026 - UNMERGED',
+      'ISS - DECEMBER 2026',
+    ]);
+    expect(yearFolderName('2027-01-01T09:00:00')).toBe('Full Year 2027');
+  });
+
+  // A YEAR THAT CANNOT BE THE YEAR OF THE RUN. Every other fixture here is 2026,
+  // which was also the year this was written: taking the year from the clock
+  // instead of the lesson passed all of them (measured 24 Dec 2026). A lesson
+  // fixed in the past is the only assertion that tells the two apart.
+  it('the year is the LESSON year, not the year the pass runs in', () => {
+    expect(folderPath({ dtl_start_local: '2025-03-04T17:30:00', fi_title: 'ISS' })).toEqual([
+      'Full Year 2025',
+      'MARCH 2025',
+      'MARCH 2025 - UNMERGED',
+      'ISS - MARCH 2025',
+    ]);
   });
 
   it('file name: First-Last-MM-DD-YYYY.pdf, with no start time (HRRAFEBAV-191)', () => {
@@ -143,11 +178,15 @@ describe('isInboxPdfFor - which drop-folder file is this submission', () => {
 });
 
 describe('FolderResolver', () => {
+  // The year folder is the one that already exists for eleven months of the year:
+  // a second "Full Year 2026" beside it would split the year in two.
   it('uses folders that exist and creates only the missing ones', async () => {
     const drive = fakeDrive([
-      { id: 'm', name: 'NOVEMBER 2026', mimeType: FOLDER_MIME, parents: [ROOT] },
+      { id: 'y', name: 'Full Year 2026', mimeType: FOLDER_MIME, parents: [ROOT] },
+      { id: 'm', name: 'NOVEMBER 2026', mimeType: FOLDER_MIME, parents: ['y'] },
     ]);
     const id = await new FolderResolver(drive).resolve(ROOT, [
+      'Full Year 2026',
       'NOVEMBER 2026',
       'NOVEMBER 2026 - UNMERGED',
       'ISS - NOVEMBER 2026',
@@ -176,6 +215,7 @@ describe('processFiling', () => {
 
     expect(result).toEqual({ kind: 'filed', name: 'Test-Student-10-30-2026.pdf' });
     expect(pathOf(drive, 'pdf-2')).toEqual([
+      'Full Year 2026',
       'OCTOBER 2026',
       'OCTOBER 2026 - UNMERGED',
       'ISS - OCTOBER 2026',
@@ -210,7 +250,7 @@ describe('processFiling', () => {
     expect(pdf1?.parents).toEqual(pdf2?.parents); // both kept, side by side
     expect(f.tables.lesson_signoff?.find((r) => r.id === EARLY)?.drive_file_id).toBe('pdf-1');
     expect(f.tables.lesson_signoff?.find((r) => r.id === LATE)?.drive_file_id).toBe('pdf-2');
-    expect(drive.calls.create).toHaveLength(3); // one folder path, made once
+    expect(drive.calls.create).toHaveLength(4); // one folder path of four, made once
   });
 
   it('a lesson that is not signed is never filed - its PDF stays in the drop folder', async () => {

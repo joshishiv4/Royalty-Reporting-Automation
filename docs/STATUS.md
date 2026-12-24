@@ -1,7 +1,8 @@
 # Status and plan
 
-Last updated **21 Dec 2026**. Keep the date honest — a stale status file is worse
-than none, because it is believed. (The 21 Dec update covers the webhook-unstored-appointment, rescheduled-date and webhook-digest entries under "In progress" only. The 18 Dec update covers the never-emailed-lessons entry under "In progress" only. The 17 Dec update covers the sync-reliability entry under "In progress" only. The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
+Last updated **24 Dec 2026**. Keep the date honest — a stale status file is worse
+than none, because it is believed. (The 24 Dec update covers the year-folder entry
+under "In progress" only. The 21 Dec update covers the webhook-unstored-appointment, rescheduled-date and webhook-digest entries under "In progress" only. The 18 Dec update covers the never-emailed-lessons entry under "In progress" only. The 17 Dec update covers the sync-reliability entry under "In progress" only. The 16 Dec updates cover the studio-form fields entry, the PDF-names entry, the blank-approvals-page entry and the approvals-paging entry under "In progress" only. The 10 Dec update covers the reminders-paused entry
 the unmapped-lessons entry, the approvals-page-ages entry and the roster-waiting entry under "In progress" only. The 9 Dec update covers the typed-parent-name entry under "In progress" only. The 4 Dec update covers the two-mailbox entry under "In progress" only. The 3 Dec update covers the `no-parent` constraint entry, the approval-gate entry, the chosen-recipient entry, the webhook-topic entry, the hourly-backstop entry and the sign-off email entry under "In progress" only. The 1 Dec update covers the WellnessLiving webhook entry under "In progress" only, including the un-attended-lesson change to reminders and the report. The 30 Nov update covers the sign-off class list, report sheet and WellnessLiving webhook entries under "In progress" only. The 27 Nov update covers the two `sync_queue`
 entries under the plan only. The 26 Nov update covers the lesson sign-off webhook and sign-off timing entries under "In progress" only. The 25 Nov update covers the lesson sign-off
 entries under "In progress" only, phase 3 included. The 28 Oct update covers the client note only:
@@ -34,6 +35,28 @@ it is documented in [RUNBOOK.md](RUNBOOK.md); what it collects is documented in
 number — the thing the project is named for — has not been written. See "Not
 started" below.
 
+
+### Filed PDFs are grouped by year, 24 Dec 2026 - written, not deployed (HRRAFEBAV-200)
+
+Asked for by the studio: the month folders grouped under the year instead of sitting
+loose in the root, which gained twelve folders a year and put 2026's months beside
+2027's. `folderPath` now returns four names, `Full Year 2026` outermost — mixed case,
+alone among the levels, because that is how the studio spells it and the resolver
+matches a name exactly as written. The year is the **lesson's**, like the month, so a
+31 December lesson signed in January is filed under the old year.
+
+No migration and no new setting: the path is derived per lesson and never stored.
+`FolderResolver.resolve` already walked a path of any depth, so only the names
+changed. The report spreadsheet stays in the root beside the year folders.
+
+**Verified:** the suite is green; the folder-path, year-name, year-boundary and
+resolver cases are updated or new.
+
+**Not done:** the PDFs already filed stay where they are — filing runs once per lesson
+(`filed_at`), so nothing is re-filed. The existing `NOVEMBER 2026` and `DECEMBER 2026`
+folders must be dragged into a `Full Year 2026` folder in Drive **by hand**; Drive ids
+survive a move, so `drive_folder_id` stays correct and the resolver then finds them in
+place. Until that is done a month can exist both at the root and under the year.
 
 ### The daily digest reports webhooks too, 21 Dec 2026 - written, `0092` not applied, not deployed
 
