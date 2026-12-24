@@ -197,7 +197,7 @@ for a lesson that is already signed.
 #### Phase 3: Google Drive filing
 
 `lesson_signoff_file` moves each **signed** lesson's PDF out of the folder Jotform's Google
-Drive integration drops it in, into `<MONTH> / <MONTH> - UNMERGED / <FI> - <MONTH>`, renamed
+Drive integration drops it in, into `Full Year <YYYY> / <MONTH> / <MONTH> - UNMERGED / <FI> - <MONTH>`, renamed
 `First-Last-MM-DD-YYYY.pdf` (two lessons on one day share that name; both are kept). It is `skipped` until phase 1's settings **and** all seven
 below are set.
 
@@ -209,7 +209,7 @@ below are set.
 | `GOOGLE_CLIENT_SECRET`         | credential | yes       | the same client. Redacted                                                                               |
 | `GOOGLE_REFRESH_TOKEN`         | credential | yes       | made once, signed in as the folder owner (steps below). **Full Drive access to that account.** Redacted |
 | `GOOGLE_DRIVE_INBOX_FOLDER_ID` | coordinate | no        | the folder the Jotform integration sends to — the part of its URL after `/folders/`                     |
-| `GOOGLE_DRIVE_ROOT_FOLDER_ID`  | coordinate | no        | the folder that holds the `<MONTH YEAR>` folders                                                        |
+| `GOOGLE_DRIVE_ROOT_FOLDER_ID`  | coordinate | no        | the folder that holds the `Full Year <YYYY>` folders                                                    |
 
 **Jotform side, once per form:** Settings → Integrations → Google Drive → "Send submission
 PDFs", to the inbox folder, **no subfolder per submission**, using the PDF document without

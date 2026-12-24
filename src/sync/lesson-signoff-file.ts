@@ -12,8 +12,8 @@ import { formatLessonDate, formatLessonTime, missingSignoffSettings } from './le
 /**
  * Lesson sign-off, phase 3: file each signed lesson's PDF where the studio keeps it.
  *
- *   <root> / NOVEMBER 2026 / NOVEMBER 2026 - UNMERGED / ISS - NOVEMBER 2026 /
- *            Test-Student-11-24-2026.pdf
+ *   <root> / Full Year 2026 / NOVEMBER 2026 / NOVEMBER 2026 - UNMERGED /
+ *            ISS - NOVEMBER 2026 / Test-Student-11-24-2026.pdf
  *
  * JOTFORM MAKES THE PDF, THIS ONLY FILES IT. Jotform's Google Drive integration
  * drops one PDF per submission into a single flat folder (GOOGLE_DRIVE_INBOX_FOLDER_ID).
@@ -110,9 +110,24 @@ export function monthFolderName(dtlLocal: string): string | null {
   return name === undefined ? null : `${name} ${String(p.year)}`;
 }
 
+/** "Full Year 2026" - the year of the LESSON, as the studio's folders spell it. */
+export function yearFolderName(dtlLocal: string): string | null {
+  const p = local(dtlLocal);
+  return p === null ? null : `Full Year ${String(p.year)}`;
+}
+
 /**
- * The three folder names under the root, outermost first:
- * ["NOVEMBER 2026", "NOVEMBER 2026 - UNMERGED", "ISS - NOVEMBER 2026"].
+ * The four folder names under the root, outermost first:
+ * ["Full Year 2026", "NOVEMBER 2026", "NOVEMBER 2026 - UNMERGED", "ISS - NOVEMBER 2026"].
+ *
+ * THE YEAR GROUPS THE MONTHS (HRRAFEBAV-200). Without it the root gained twelve
+ * folders a year and 2026's months sat beside 2027's. The year is the LESSON's,
+ * like the month, so a lesson on 30 Nov signed on 2 Dec is a 2026 sign-off - and a
+ * lesson on 31 Dec signed in January is filed under Full Year 2026, not 2027.
+ *
+ * MIXED CASE, ALONE AMONG THE LEVELS, because that is how the studio spells it
+ * (HRRAFEBAV-200). The resolver matches a folder name exactly as written here, so
+ * this is not cosmetic: "FULL YEAR 2026" would be a second folder, not this one.
  *
  * The FI is upper-cased, as the studio's merged files spell it ("… - SELF PAY")
  * and as its short FI names already are (ISS, AIM).
@@ -121,10 +136,11 @@ export function folderPath(row: {
   readonly dtl_start_local: string;
   readonly fi_title: string | null;
 }): string[] | null {
+  const year = yearFolderName(row.dtl_start_local);
   const month = monthFolderName(row.dtl_start_local);
   const fi = row.fi_title?.trim() ?? '';
-  if (month === null || fi === '') return null;
-  return [month, `${month} - UNMERGED`, `${fi.toUpperCase()} - ${month}`];
+  if (year === null || month === null || fi === '') return null;
+  return [year, month, `${month} - UNMERGED`, `${fi.toUpperCase()} - ${month}`];
 }
 
 /**
